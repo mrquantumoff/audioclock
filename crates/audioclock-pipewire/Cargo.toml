@@ -1,0 +1,24 @@
+[package]
+name = "audioclock-pipewire"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["real-pipewire"]
+real-pipewire = ["dep:pipewire"]
+
+[dependencies]
+audioclock-core.workspace = true
+async-channel.workspace = true
+pipewire = { workspace = true, optional = true }
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+pretty_assertions = "1"
+
+[lints]
+workspace = true

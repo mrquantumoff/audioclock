@@ -1,0 +1,22 @@
+[package]
+name = "audioclock-gui"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+audioclock-config.workspace = true
+audioclock-core.workspace = true
+audioclock-pipewire = { workspace = true, features = ["real-pipewire"] }
+iced = { version = "0.14", features = ["advanced-shaping", "fira-sans", "tokio"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+pretty_assertions = "1"
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Audioclock
+Comment=Inspect and manage PipeWire audio clock and format settings
+Exec=audioclock-gui
+Icon=io.github.audioclock.Audioclock
+Terminal=false
+Categories=AudioVideo;Audio;Settings;
+Keywords=PipeWire;WirePlumber;ALSA;Audio;Clock;
+
