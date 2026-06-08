@@ -9,9 +9,8 @@ resolver = "3"
 
 [workspace.package]
 edition = "2024"
-license = "MIT OR Apache-2.0"
-repository = "https://example.invalid/audioclock"
-rust-version = "1.96"
+license = "MIT"
+repository = "https://git.mrquantumoff.dev/qnt/audioclock"
 
 [workspace.dependencies]
 audioclock-core = { path = "crates/audioclock-core" }
