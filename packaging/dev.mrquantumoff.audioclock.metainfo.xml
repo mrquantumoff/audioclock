@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.audioclock.Audioclock</id>
+  <id>dev.mrquantumoff.audioclock</id>
   <name>Audioclock</name>
   <summary>Inspect and manage PipeWire audio clock and format settings</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT OR Apache-2.0</project_license>
+  <project_license>MIT</project_license>
   <description>
     <p>
       Audioclock is a native Linux utility for user-level PipeWire and WirePlumber audio clock,
       rate, and sample format configuration.
     </p>
   </description>
-  <launchable type="desktop-id">audioclock.desktop</launchable>
+  <launchable type="desktop-id">dev.mrquantumoff.audioclock.desktop</launchable>
   <content_rating type="oars-1.1" />
 </component>

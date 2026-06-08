@@ -470,7 +470,11 @@ pub mod iced_shell {
     }
 
     fn subscription(_state: &AppState) -> Subscription<Message> {
-        iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::RefreshSnapshot)
+        Subscription::batch([
+            iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::RefreshSnapshot),
+            iced::time::every(std::time::Duration::from_secs(5))
+                .map(|_| Message::RefreshDiagnostics),
+        ])
     }
 
     fn update(state: &mut AppState, message: Message) -> Task<Message> {
@@ -878,6 +882,19 @@ pub mod iced_shell {
 
         let mut content = column![metrics_row].spacing(12);
 
+        let allowed = if state.snapshot.graph.allowed_rates.is_empty() {
+            "none".to_owned()
+        } else {
+            state
+                .snapshot
+                .graph
+                .allowed_rates
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+
         let rates_card = card(
             column![
                 subheading("Clock"),
@@ -885,6 +902,11 @@ pub mod iced_shell {
                     "Active graph",
                     format_rate_value(state.snapshot.graph.active_rate)
                 ),
+                kv_row(
+                    "Default rate",
+                    format_rate_value(state.snapshot.graph.default_rate)
+                ),
+                kv_row("Allowed rates", format!("{allowed} Hz")),
                 kv_row(
                     "Forced graph",
                     format_rate_value(state.snapshot.graph.force_rate)

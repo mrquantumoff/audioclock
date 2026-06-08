@@ -438,7 +438,7 @@ fn device_from_node(object: &RegistryObject) -> DeviceInfo {
             .to_owned(),
         media_class: property(&object.properties, "media.class").map(ToOwned::to_owned),
         direction: direction_from_media_class(property(&object.properties, "media.class")),
-        active_format: NodeFormatInfo::Unknown,
+        active_format: node_format_from_properties(&object.properties),
         hardware_format: HardwareFormatInfo::Unavailable("not probed".to_owned()),
     }
 }
@@ -457,7 +457,7 @@ fn stream_from_node(
         media_class: property(&object.properties, "media.class").map(ToOwned::to_owned),
         direction: direction_from_media_class(property(&object.properties, "media.class")),
         target: stream_target(&object.properties, node_stable_keys),
-        format: NodeFormatInfo::Unknown,
+        format: node_format_from_properties(&object.properties),
     }
 }
 
@@ -485,6 +485,28 @@ fn stream_target(
         stable_key: raw.to_owned(),
         pipewire_id: parse_u32(raw),
     })
+}
+
+fn node_format_from_properties(properties: &ObjectProperties) -> NodeFormatInfo {
+    let format = property(properties, "audio.format");
+    let rate = property(properties, "audio.rate").and_then(parse_u32);
+    let channels = property(properties, "audio.channels").and_then(parse_u32);
+
+    match format {
+        Some(format_str) if !format_str.is_empty() => {
+            let sample_format = SampleFormat::from_alsa_hw_params(format_str);
+            if matches!(sample_format, SampleFormat::Unknown(_)) {
+                NodeFormatInfo::Unsupported(format!("unknown format: {format_str}"))
+            } else {
+                NodeFormatInfo::Known(AudioFormat {
+                    sample_format,
+                    rate,
+                    channels,
+                })
+            }
+        }
+        _ => NodeFormatInfo::Unknown,
+    }
 }
 
 fn is_device_node(properties: &ObjectProperties) -> bool {
