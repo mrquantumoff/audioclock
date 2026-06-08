@@ -1,6 +1,9 @@
 //! User-level Audioclock profile storage and generated audio config fragments.
 
-use audioclock_core::{DeviceMatch, DeviceRule, Profile, SampleFormat, validate_clock};
+use audioclock_core::{
+    ClockConfig, DeviceMatch, DeviceRule, SampleFormat, ValidationError, ValidationWarning,
+    validate_clock, validate_device_rules,
+};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -20,18 +23,18 @@ pub const WIREPLUMBER_ALSA_FILE: &str = "60-audioclock-alsa.conf";
 pub enum ConfigError {
     #[error("could not determine user config directories")]
     MissingProjectDirs,
-    #[error("invalid profile: {0}")]
-    InvalidProfile(#[from] audioclock_core::ValidationError),
+    #[error("invalid config: {0}")]
+    Validation(#[from] ValidationError),
     #[error("unsupported forced format {0}")]
     UnsupportedForcedFormat(SampleFormat),
-    #[error("profile {0} was not found")]
-    ProfileNotFound(String),
-    #[error("profile {0} already exists")]
-    DuplicateProfile(String),
+    #[error("no device rule matches {0}")]
+    DeviceRuleNotFound(String),
     #[error("backup {0} was not found")]
     BackupNotFound(String),
-    #[error("unsupported profile export format version {0}")]
+    #[error("unsupported config export format version {0}")]
     UnsupportedExportVersion(u32),
+    #[error("could not parse live config fragment: {0}")]
+    Parse(String),
     #[error("i/o error at {path}: {source}")]
     Io {
         path: PathBuf,
@@ -53,7 +56,6 @@ pub type Result<T> = std::result::Result<T, ConfigError>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigPaths {
-    pub app_config: PathBuf,
     pub app_state: PathBuf,
     pub pipewire_conf_d: PathBuf,
     pub wireplumber_conf_d: PathBuf,
@@ -70,7 +72,6 @@ impl ConfigPaths {
             .ok_or(ConfigError::MissingProjectDirs)?;
 
         Ok(Self {
-            app_config: dirs.config_dir().to_path_buf(),
             app_state: dirs
                 .state_dir()
                 .unwrap_or_else(|| dirs.data_local_dir())
@@ -83,15 +84,10 @@ impl ConfigPaths {
     pub fn for_base(config_home: impl Into<PathBuf>, state_home: impl Into<PathBuf>) -> Self {
         let config_home = config_home.into();
         Self {
-            app_config: config_home.join("audioclock"),
             app_state: state_home.into().join("audioclock"),
             pipewire_conf_d: config_home.join("pipewire").join("pipewire.conf.d"),
             wireplumber_conf_d: config_home.join("wireplumber").join("wireplumber.conf.d"),
         }
-    }
-
-    pub fn profile_file(&self) -> PathBuf {
-        self.app_config.join("config.toml")
     }
 
     pub fn backup_dir(&self) -> PathBuf {
@@ -111,16 +107,34 @@ impl ConfigPaths {
     }
 }
 
+/// The complete user configuration: one graph-wide clock plus a flat list of
+/// independent device rules. There is no profile layer — each device rule
+/// stands on its own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct StoredConfig {
     #[serde(default)]
-    pub profiles: Vec<Profile>,
+    pub clock: ClockConfig,
+    #[serde(default)]
+    pub device_rules: Vec<DeviceRule>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl StoredConfig {
+    /// Validate the clock and every device rule, returning non-fatal warnings.
+    pub fn validate(&self) -> std::result::Result<Vec<ValidationWarning>, ValidationError> {
+        let mut warnings = self.clock.validate()?;
+        warnings.extend(validate_device_rules(&self.device_rules)?);
+        Ok(warnings)
+    }
+
+    fn find_rule_mut(&mut self, key: &str) -> Option<&mut DeviceRule> {
+        self.device_rules
+            .iter_mut()
+            .find(|rule| rule.device_match.key() == key)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RuntimeCache {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active_profile_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_graph_rate: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -130,20 +144,25 @@ pub struct RuntimeCache {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProfileExport {
+pub struct ConfigExport {
     pub format_version: u32,
-    pub profile: Profile,
+    pub config: StoredConfig,
 }
 
-impl ProfileExport {
+impl ConfigExport {
     pub const CURRENT_FORMAT_VERSION: u32 = 1;
 
-    pub fn new(profile: Profile) -> Self {
+    pub fn new(config: StoredConfig) -> Self {
         Self {
             format_version: Self::CURRENT_FORMAT_VERSION,
-            profile,
+            config,
         }
     }
+}
+
+/// Serialize a config for export/sharing (the inverse of `import_config`).
+pub fn export_string(config: &StoredConfig) -> Result<String> {
+    Ok(toml::to_string_pretty(&ConfigExport::new(config.clone()))?)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,15 +191,16 @@ pub struct ConfigConflict {
 }
 
 pub trait ConfigStore {
-    fn load_profiles(&self) -> Result<Vec<Profile>>;
-    fn save_profile(&self, profile: &Profile) -> Result<()>;
-    fn delete_profile(&self, profile_id: &str) -> Result<()>;
-    fn duplicate_profile(&self, profile_id: &str, new_id: &str, new_name: &str) -> Result<Profile>;
-    fn set_profile_enabled(&self, profile_id: &str, enabled: bool) -> Result<()>;
-    fn export_profile(&self, profile_id: &str) -> Result<String>;
-    fn import_profile(&self, input: &str, overwrite: bool) -> Result<Profile>;
-    fn preview_profile(&self, profile: &Profile) -> Result<GeneratedConfigPreview>;
-    fn apply_profile(&self, profile: &Profile) -> Result<ApplyReport>;
+    fn load_config(&self) -> Result<StoredConfig>;
+    fn save_config(&self, config: &StoredConfig) -> Result<()>;
+    fn save_clock(&self, clock: &ClockConfig) -> Result<()>;
+    /// Insert or update a single device rule, keyed by its device match.
+    fn save_device_rule(&self, rule: &DeviceRule) -> Result<()>;
+    fn delete_device_rule(&self, key: &str) -> Result<()>;
+    fn export_config(&self) -> Result<String>;
+    fn import_config(&self, input: &str) -> Result<StoredConfig>;
+    fn preview(&self, config: &StoredConfig) -> Result<GeneratedConfigPreview>;
+    fn apply(&self, config: &StoredConfig) -> Result<ApplyReport>;
     fn backup_current_generated_files(&self) -> Result<BackupId>;
     fn list_backups(&self) -> Result<Vec<BackupId>>;
     fn restore_backup(&self, backup: &BackupId) -> Result<()>;
@@ -214,137 +234,112 @@ impl FileConfigStore {
         scan_conflicts(
             &self.paths.wireplumber_conf_d,
             WIREPLUMBER_ALSA_FILE,
-            &["audio.format", "audio.rate"],
+            &["audio.format", "audio.rate", "audio.allowed-rates"],
             &mut conflicts,
         )?;
         Ok(conflicts)
     }
 
-    fn load_config(&self) -> Result<StoredConfig> {
-        let path = self.paths.profile_file();
-        if !path.exists() {
-            return Ok(StoredConfig::default());
-        }
-        let input = read_to_string(&path)?;
-        Ok(toml::from_str(&input)?)
+    fn read_config(&self) -> Result<StoredConfig> {
+        let clock_path = self.paths.pipewire_clock_file();
+        let alsa_path = self.paths.wireplumber_alsa_file();
+        let clock = if clock_path.exists() {
+            let input = read_to_string(&clock_path)?;
+            Some(parse_pipewire_clock_fragment(&input).map_err(ConfigError::Parse)?)
+        } else {
+            None
+        };
+        let rules = if alsa_path.exists() {
+            let input = read_to_string(&alsa_path)?;
+            parse_wireplumber_alsa_fragment(&input).map_err(ConfigError::Parse)?
+        } else {
+            Vec::new()
+        };
+        Ok(StoredConfig {
+            clock: clock.unwrap_or_default(),
+            device_rules: rules,
+        })
     }
 
-    fn save_config(&self, config: &StoredConfig) -> Result<()> {
-        write_toml_atomic(&self.paths.profile_file(), config)
+    fn write_config(&self, config: &StoredConfig) -> Result<()> {
+        let clock_fragment = generate_pipewire_clock_fragment(&config.clock)?;
+        let alsa_fragment = generate_wireplumber_alsa_fragment(&config.device_rules)?;
+        write_atomic(&self.paths.pipewire_clock_file(), &clock_fragment)?;
+        write_atomic(&self.paths.wireplumber_alsa_file(), &alsa_fragment)?;
+        Ok(())
     }
 }
 
 impl ConfigStore for FileConfigStore {
-    fn load_profiles(&self) -> Result<Vec<Profile>> {
-        Ok(self.load_config()?.profiles)
+    fn load_config(&self) -> Result<StoredConfig> {
+        self.read_config()
     }
 
-    fn save_profile(&self, profile: &Profile) -> Result<()> {
-        profile.validate()?;
-        let mut config = self.load_config()?;
-        if let Some(existing) = config
-            .profiles
-            .iter_mut()
-            .find(|candidate| candidate.id == profile.id)
-        {
-            *existing = profile.clone();
+    fn save_config(&self, config: &StoredConfig) -> Result<()> {
+        config.validate()?;
+        self.write_config(config)
+    }
+
+    fn save_clock(&self, clock: &ClockConfig) -> Result<()> {
+        clock.validate()?;
+        let mut config = self.read_config()?;
+        config.clock = clock.clone();
+        self.write_config(&config)
+    }
+
+    fn save_device_rule(&self, rule: &DeviceRule) -> Result<()> {
+        rule.validate()?;
+        let mut config = self.read_config()?;
+        if let Some(existing) = config.find_rule_mut(rule.device_match.key()) {
+            *existing = rule.clone();
         } else {
-            config.profiles.push(profile.clone());
+            config.device_rules.push(rule.clone());
         }
-        self.save_config(&config)
+        self.write_config(&config)
     }
 
-    fn delete_profile(&self, profile_id: &str) -> Result<()> {
-        let mut config = self.load_config()?;
-        let original_len = config.profiles.len();
-        config.profiles.retain(|profile| profile.id != profile_id);
-        if config.profiles.len() == original_len {
-            return Err(ConfigError::ProfileNotFound(profile_id.to_owned()));
+    fn delete_device_rule(&self, key: &str) -> Result<()> {
+        let mut config = self.read_config()?;
+        let original_len = config.device_rules.len();
+        config
+            .device_rules
+            .retain(|rule| rule.device_match.key() != key);
+        if config.device_rules.len() == original_len {
+            return Err(ConfigError::DeviceRuleNotFound(key.to_owned()));
         }
-        self.save_config(&config)
+        self.write_config(&config)
     }
 
-    fn duplicate_profile(&self, profile_id: &str, new_id: &str, new_name: &str) -> Result<Profile> {
-        let mut config = self.load_config()?;
-        if config.profiles.iter().any(|profile| profile.id == new_id) {
-            return Err(ConfigError::DuplicateProfile(new_id.to_owned()));
-        }
-        let mut profile = config
-            .profiles
-            .iter()
-            .find(|candidate| candidate.id == profile_id)
-            .cloned()
-            .ok_or_else(|| ConfigError::ProfileNotFound(profile_id.to_owned()))?;
-        new_id.clone_into(&mut profile.id);
-        new_name.clone_into(&mut profile.name);
-        profile.enabled = false;
-        profile.validate()?;
-        config.profiles.push(profile.clone());
-        self.save_config(&config)?;
-        Ok(profile)
+    fn export_config(&self) -> Result<String> {
+        export_string(&self.read_config()?)
     }
 
-    fn set_profile_enabled(&self, profile_id: &str, enabled: bool) -> Result<()> {
-        let mut config = self.load_config()?;
-        let Some(profile) = config
-            .profiles
-            .iter_mut()
-            .find(|candidate| candidate.id == profile_id)
-        else {
-            return Err(ConfigError::ProfileNotFound(profile_id.to_owned()));
-        };
-        profile.enabled = enabled;
-        self.save_config(&config)
-    }
-
-    fn export_profile(&self, profile_id: &str) -> Result<String> {
-        let profile = self
-            .load_profiles()?
-            .into_iter()
-            .find(|candidate| candidate.id == profile_id)
-            .ok_or_else(|| ConfigError::ProfileNotFound(profile_id.to_owned()))?;
-        Ok(toml::to_string_pretty(&ProfileExport::new(profile))?)
-    }
-
-    fn import_profile(&self, input: &str, overwrite: bool) -> Result<Profile> {
-        let export: ProfileExport = toml::from_str(input)?;
-        if export.format_version != ProfileExport::CURRENT_FORMAT_VERSION {
+    fn import_config(&self, input: &str) -> Result<StoredConfig> {
+        let export: ConfigExport = toml::from_str(input)?;
+        if export.format_version != ConfigExport::CURRENT_FORMAT_VERSION {
             return Err(ConfigError::UnsupportedExportVersion(export.format_version));
         }
-        let profile = export.profile;
-        profile.validate()?;
-
-        let mut config = self.load_config()?;
-        if let Some(existing) = config
-            .profiles
-            .iter_mut()
-            .find(|candidate| candidate.id == profile.id)
-        {
-            if !overwrite {
-                return Err(ConfigError::DuplicateProfile(profile.id));
-            }
-            *existing = profile.clone();
-        } else {
-            config.profiles.push(profile.clone());
-        }
-        self.save_config(&config)?;
-        Ok(profile)
+        export.config.validate()?;
+        self.write_config(&export.config)?;
+        // Re-read so the returned config matches what's actually persisted to the
+        // live fragments (which is the source of truth for future loads).
+        self.read_config()
     }
 
-    fn preview_profile(&self, profile: &Profile) -> Result<GeneratedConfigPreview> {
+    fn preview(&self, config: &StoredConfig) -> Result<GeneratedConfigPreview> {
         Ok(GeneratedConfigPreview {
             pipewire_clock_path: self.paths.pipewire_clock_file(),
-            pipewire_clock_contents: generate_pipewire_clock_fragment(profile)?,
+            pipewire_clock_contents: generate_pipewire_clock_fragment(&config.clock)?,
             wireplumber_alsa_path: self.paths.wireplumber_alsa_file(),
-            wireplumber_alsa_contents: generate_wireplumber_alsa_fragment(profile)?,
+            wireplumber_alsa_contents: generate_wireplumber_alsa_fragment(&config.device_rules)?,
         })
     }
 
-    fn apply_profile(&self, profile: &Profile) -> Result<ApplyReport> {
-        profile.validate()?;
+    fn apply(&self, config: &StoredConfig) -> Result<ApplyReport> {
+        config.validate()?;
         let backup = self.backup_current_generated_files()?;
 
-        let preview = self.preview_profile(profile)?;
+        let preview = self.preview(config)?;
         write_atomic(
             &preview.pipewire_clock_path,
             &preview.pipewire_clock_contents,
@@ -358,13 +353,14 @@ impl ConfigStore for FileConfigStore {
             pipewire_fragment: preview.pipewire_clock_path,
             wireplumber_fragment: preview.wireplumber_alsa_path,
             backup,
-            restart_recommended: !profile.device_rules.is_empty(),
+            restart_recommended: true,
         })
     }
 
     fn backup_current_generated_files(&self) -> Result<BackupId> {
         let id = BackupId(timestamp_id());
         let dest = self.paths.backup_dir().join(&id.0);
+        ensure_dir(&self.paths.backup_dir())?;
         ensure_dir(&dest)?;
 
         copy_if_exists(
@@ -580,10 +576,9 @@ fn systemctl_restart(service: UserService) -> Result<()> {
     Ok(())
 }
 
-pub fn generate_pipewire_clock_fragment(profile: &Profile) -> Result<String> {
-    validate_clock(&profile.clock)?;
-    let rates = profile
-        .clock
+pub fn generate_pipewire_clock_fragment(clock: &ClockConfig) -> Result<String> {
+    validate_clock(clock)?;
+    let rates = clock
         .allowed_rates
         .iter()
         .map(u32::to_string)
@@ -596,17 +591,19 @@ context.properties = {{\n\
     default.clock.rate = {}\n\
     default.clock.allowed-rates = [ {} ]\n\
 }}\n",
-        profile.clock.default_rate, rates
+        clock.default_rate, rates
     ))
 }
 
-pub fn generate_wireplumber_alsa_fragment(profile: &Profile) -> Result<String> {
-    profile.validate()?;
+pub fn generate_wireplumber_alsa_fragment(rules: &[DeviceRule]) -> Result<String> {
+    validate_device_rules(rules)?;
     let mut output =
         String::from("# Generated by Audioclock. Do not edit by hand.\nmonitor.alsa.rules = [\n");
 
-    for rule in &profile.device_rules {
-        if rule.forced_format.is_none() && rule.forced_rate.is_none() {
+    for rule in rules {
+        // Disabled rules and rules with nothing to override produce no output,
+        // so each rule contributes independently.
+        if !rule.enabled || !rule.has_overrides() {
             continue;
         }
         output.push_str(&wireplumber_rule(rule)?);
@@ -632,6 +629,15 @@ fn wireplumber_rule(rule: &DeviceRule) -> Result<String> {
     if let Some(rate) = rule.forced_rate {
         props.push(format!("      audio.rate = {rate}"));
     }
+    if !rule.allowed_rates.is_empty() {
+        let rates = rule
+            .allowed_rates
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        props.push(format!("      audio.allowed-rates = [ {rates} ]"));
+    }
 
     Ok(format!(
         "  {{\n\
@@ -651,9 +657,245 @@ fn escape_wp_string(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-fn write_toml_atomic(path: &Path, value: &StoredConfig) -> Result<()> {
-    let encoded = toml::to_string_pretty(value)?;
-    write_atomic(path, &encoded)
+/// Parse a `PipeWire` `60-audioclock-clock.conf` fragment back into a `ClockConfig`.
+///
+/// The format produced by `generate_pipewire_clock_fragment` is:
+///
+/// ```text
+/// context.properties = {
+///     default.clock.rate = 48000
+///     default.clock.allowed-rates = [ 44100 48000 96000 ]
+/// }
+/// ```
+///
+/// `clock.force-rate` is intentionally not parsed: it is a runtime `PipeWire`
+/// metadata property, not part of the persisted file, so the live fragment
+/// cannot tell us what the user is currently forcing.
+pub fn parse_pipewire_clock_fragment(input: &str) -> std::result::Result<ClockConfig, String> {
+    let mut default_rate = None;
+    let mut allowed_rates: Vec<u32> = Vec::new();
+
+    for line in input.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim().trim_end_matches(',');
+
+        match key {
+            "default.clock.rate" => default_rate = value.parse().ok(),
+            "default.clock.allowed-rates" => {
+                allowed_rates = parse_rate_list(value);
+            }
+            _ => {}
+        }
+    }
+
+    let default_rate =
+        default_rate.ok_or_else(|| "clock fragment is missing `default.clock.rate`".to_owned())?;
+    if allowed_rates.is_empty() {
+        return Err("clock fragment has empty `default.clock.allowed-rates`".to_owned());
+    }
+
+    Ok(ClockConfig {
+        default_rate,
+        allowed_rates,
+        force_rate: None,
+    })
+}
+
+/// Parse a `WirePlumber` `60-audioclock-alsa.conf` fragment back into device rules.
+///
+/// The format produced by `generate_wireplumber_alsa_fragment` is a `monitor.alsa.rules`
+/// array whose entries look like:
+///
+/// ```text
+///   {
+///     matches = [ { node.name = "alsa_output.usb" } ]
+///     actions = {
+///       update-props = {
+///         audio.format = "S24LE"
+///         audio.rate = 96000
+///         audio.allowed-rates = [ 48000 96000 ]
+///       }
+///     }
+///   }
+/// ```
+pub fn parse_wireplumber_alsa_fragment(
+    input: &str,
+) -> std::result::Result<Vec<DeviceRule>, String> {
+    let mut rules = Vec::new();
+    let mut pending: Option<PendingRule> = None;
+
+    for raw_line in input.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let stripped = line.trim_end_matches(',');
+
+        if let Some(rest) = strip_prefix(stripped, "matches = [") {
+            if let Some(rule) = pending.as_mut() {
+                rule.match_key = parse_single_match(rest);
+            }
+            continue;
+        }
+        if let Some(rest) = strip_prefix(stripped, "audio.format =") {
+            if let Some(rule) = pending.as_mut() {
+                rule.forced_format = Some(unquote(rest));
+            }
+            continue;
+        }
+        if let Some(rest) = strip_prefix(stripped, "audio.rate =") {
+            if let Some(rule) = pending.as_mut()
+                && let Ok(rate) = rest.trim().parse()
+            {
+                rule.forced_rate = Some(rate);
+            }
+            continue;
+        }
+        if let Some(rest) = strip_prefix(stripped, "audio.allowed-rates =") {
+            if let Some(rule) = pending.as_mut() {
+                rule.allowed_rates = parse_rate_list(rest);
+            }
+            continue;
+        }
+
+        match stripped {
+            "{" => {
+                if pending.is_none() {
+                    pending = Some(PendingRule::default());
+                } else {
+                    return Err("nested block inside device rule".to_owned());
+                }
+            }
+            "}" => {
+                if let Some(rule) = pending.take() {
+                    rules.push(rule.into_device_rule()?);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if pending.is_some() {
+        return Err("unterminated device rule block".to_owned());
+    }
+
+    Ok(rules)
+}
+
+#[derive(Debug, Default)]
+struct PendingRule {
+    match_key: Option<(String, String)>,
+    forced_format: Option<String>,
+    forced_rate: Option<u32>,
+    allowed_rates: Vec<u32>,
+}
+
+impl PendingRule {
+    fn into_device_rule(self) -> std::result::Result<DeviceRule, String> {
+        let (kind, value) = self
+            .match_key
+            .ok_or_else(|| "device rule is missing a matches entry".to_owned())?;
+        let device_match = match kind.as_str() {
+            "node.name" => DeviceMatch::NodeName { value },
+            "device.name" => DeviceMatch::DeviceName { value },
+            other => return Err(format!("unsupported match key `{other}`")),
+        };
+        let forced_format = self
+            .forced_format
+            .map(|raw| parse_sample_format_token(&raw))
+            .transpose()?
+            .flatten();
+        Ok(DeviceRule {
+            device_match,
+            enabled: true,
+            display_name: None,
+            forced_format,
+            forced_rate: self.forced_rate,
+            allowed_rates: self.allowed_rates,
+        })
+    }
+}
+
+fn parse_sample_format_token(raw: &str) -> std::result::Result<Option<SampleFormat>, String> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let parsed = match raw {
+        "S16LE" => SampleFormat::S16LE,
+        "S24LE" => SampleFormat::S24LE,
+        "S24_3LE" => SampleFormat::S24_3LE,
+        "S32LE" => SampleFormat::S32LE,
+        "F32LE" => SampleFormat::F32LE,
+        other => return Err(format!("unsupported forced format `{other}`")),
+    };
+    Ok(Some(parsed))
+}
+
+fn parse_single_match(input: &str) -> Option<(String, String)> {
+    let trimmed = input
+        .trim()
+        .trim_end_matches(']')
+        .trim_end_matches(',')
+        .trim();
+    let (key, value) = trimmed.split_once('=')?;
+    let key = key.trim().trim_matches('{').trim().to_owned();
+    let value = unquote(value);
+    Some((key, value))
+}
+
+fn strip_prefix<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
+    let rest = input.strip_prefix(prefix)?;
+    Some(rest.trim())
+}
+
+fn unquote(input: &str) -> String {
+    let trimmed = input.trim();
+    let body = trimmed
+        .trim_start_matches('{')
+        .trim_end_matches('}')
+        .trim()
+        .trim_start_matches(',')
+        .trim();
+    let stripped = body
+        .strip_prefix('"')
+        .and_then(|rest| rest.find('"').map(|end| &rest[..end]))
+        .unwrap_or(body);
+    unescape_wp_string(stripped)
+}
+
+fn unescape_wp_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(character) = chars.next() {
+        if character == '\\' {
+            match chars.next() {
+                Some('\\') | None => out.push('\\'),
+                Some('"') => out.push('"'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+            }
+        } else {
+            out.push(character);
+        }
+    }
+    out
+}
+
+fn parse_rate_list(value: &str) -> Vec<u32> {
+    value
+        .trim_matches(|character| matches!(character, '[' | ']'))
+        .split(|character: char| character.is_ascii_whitespace() || character == ',')
+        .filter_map(|token| token.trim().parse().ok())
+        .collect()
 }
 
 fn write_atomic(path: &Path, contents: &str) -> Result<()> {
@@ -772,131 +1014,247 @@ mod tests {
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
 
-    fn profile() -> Profile {
-        Profile {
-            id: "main".to_owned(),
-            name: "Main".to_owned(),
-            clock: ClockConfig {
-                default_rate: 48_000,
-                allowed_rates: vec![44_100, 48_000, 96_000, 192_000],
-                force_rate: Some(48_000),
-            },
-            device_rules: vec![DeviceRule {
-                device_match: DeviceMatch::NodeName {
-                    value: "alsa_output.test".to_owned(),
-                },
-                display_name: Some("Test Output".to_owned()),
-                forced_format: Some(SampleFormat::S24_3LE),
-                forced_rate: Some(96_000),
-            }],
-            enabled: true,
+    fn clock() -> ClockConfig {
+        ClockConfig {
+            default_rate: 48_000,
+            allowed_rates: vec![44_100, 48_000, 96_000, 192_000],
+            force_rate: None,
         }
+    }
+
+    fn device_rule() -> DeviceRule {
+        DeviceRule {
+            device_match: DeviceMatch::NodeName {
+                value: "alsa_output.test".to_owned(),
+            },
+            enabled: true,
+            display_name: None,
+            forced_format: Some(SampleFormat::S24_3LE),
+            forced_rate: Some(96_000),
+            allowed_rates: vec![48_000, 96_000],
+        }
+    }
+
+    fn config() -> StoredConfig {
+        StoredConfig {
+            clock: clock(),
+            device_rules: vec![device_rule()],
+        }
+    }
+
+    fn store_for(temp: &TempDir) -> (ConfigPaths, FileConfigStore) {
+        let paths = ConfigPaths::for_base(temp.path().join("config"), temp.path().join("state"));
+        (paths.clone(), FileConfigStore::new(paths))
     }
 
     #[test]
     fn generates_pipewire_clock_fragment() {
-        let fragment = generate_pipewire_clock_fragment(&profile()).expect("fragment");
+        let fragment = generate_pipewire_clock_fragment(&clock()).expect("fragment");
 
         assert!(fragment.contains("default.clock.rate = 48000"));
         assert!(fragment.contains("default.clock.allowed-rates = [ 44100 48000 96000 192000 ]"));
     }
 
     #[test]
+    fn parses_pipewire_clock_fragment_round_trip() {
+        let fragment = generate_pipewire_clock_fragment(&clock()).expect("fragment");
+        let parsed = parse_pipewire_clock_fragment(&fragment).expect("parse");
+
+        assert_eq!(parsed, clock());
+    }
+
+    #[test]
+    fn parses_wireplumber_alsa_fragment_round_trip() {
+        let fragment = generate_wireplumber_alsa_fragment(&[device_rule()]).expect("fragment");
+        let parsed = parse_wireplumber_alsa_fragment(&fragment).expect("parse");
+
+        assert_eq!(parsed, vec![device_rule()]);
+    }
+
+    #[test]
+    fn parses_empty_wireplumber_alsa_fragment() {
+        let parsed = parse_wireplumber_alsa_fragment(
+            "# Generated by Audioclock. Do not edit by hand.\nmonitor.alsa.rules = [\n]\n",
+        )
+        .expect("parse");
+        assert!(parsed.is_empty());
+    }
+
+    #[test]
+    fn pipewire_clock_fragment_parser_rejects_missing_rate() {
+        let err = parse_pipewire_clock_fragment("context.properties = {}\n").unwrap_err();
+        assert!(err.contains("default.clock.rate"));
+    }
+
+    #[test]
     fn generates_wireplumber_alsa_fragment() {
-        let fragment = generate_wireplumber_alsa_fragment(&profile()).expect("fragment");
+        let fragment = generate_wireplumber_alsa_fragment(&[device_rule()]).expect("fragment");
 
         assert!(fragment.contains("node.name = \"alsa_output.test\""));
         assert!(fragment.contains("audio.format = \"S24_3LE\""));
         assert!(fragment.contains("audio.rate = 96000"));
+        assert!(fragment.contains("audio.allowed-rates = [ 48000 96000 ]"));
     }
 
     #[test]
-    fn saves_loads_and_applies_profile() {
+    fn generates_allowed_rates_only_device_rule() {
+        let mut rule = device_rule();
+        rule.forced_format = None;
+        rule.forced_rate = None;
+        rule.allowed_rates = vec![44_100, 48_000];
+
+        let fragment = generate_wireplumber_alsa_fragment(&[rule]).expect("fragment");
+
+        assert!(fragment.contains("node.name = \"alsa_output.test\""));
+        assert!(fragment.contains("audio.allowed-rates = [ 44100 48000 ]"));
+        assert!(!fragment.contains("audio.format"));
+        assert!(!fragment.contains("audio.rate ="));
+    }
+
+    #[test]
+    fn disabled_rules_are_omitted_from_fragment() {
+        let mut rule = device_rule();
+        rule.enabled = false;
+
+        let fragment = generate_wireplumber_alsa_fragment(&[rule]).expect("fragment");
+
+        assert!(!fragment.contains("alsa_output.test"));
+    }
+
+    #[test]
+    fn saves_loads_and_applies_config() {
         let temp = TempDir::new().expect("tempdir");
-        let paths = ConfigPaths::for_base(temp.path().join("config"), temp.path().join("state"));
-        let store = FileConfigStore::new(paths.clone());
-        let profile = profile();
+        let (paths, store) = store_for(&temp);
+        let config = config();
 
-        store.save_profile(&profile).expect("save profile");
-        assert_eq!(
-            store.load_profiles().expect("load profiles"),
-            vec![profile.clone()]
-        );
+        store.save_config(&config).expect("save config");
+        assert_eq!(store.load_config().expect("load config"), config);
 
-        let report = store.apply_profile(&profile).expect("apply");
+        let report = store.apply(&config).expect("apply");
         assert_eq!(report.pipewire_fragment, paths.pipewire_clock_file());
+        assert!(report.restart_recommended);
         assert!(paths.pipewire_clock_file().exists());
         assert!(paths.wireplumber_alsa_file().exists());
     }
 
     #[test]
-    fn exports_and_imports_profile() {
+    fn creates_missing_pipewire_and_wireplumber_directories() {
         let temp = TempDir::new().expect("tempdir");
         let paths = ConfigPaths::for_base(temp.path().join("config"), temp.path().join("state"));
-        let store = FileConfigStore::new(paths);
-        let profile = profile();
 
-        store.save_profile(&profile).expect("save profile");
-        let exported = store.export_profile("main").expect("export");
-        store.delete_profile("main").expect("delete");
-        let imported = store
-            .import_profile(&exported, false)
-            .expect("import exported profile");
+        // None of the conf.d directories exist yet.
+        assert!(!paths.pipewire_conf_d.exists());
+        assert!(!paths.wireplumber_conf_d.exists());
 
-        assert_eq!(imported, profile);
-        assert_eq!(store.load_profiles().expect("profiles"), vec![profile]);
+        let store = FileConfigStore::new(paths.clone());
+        store.save_config(&config()).expect("save");
+
+        // The save itself materialises the live fragment directories.
+        assert!(paths.pipewire_conf_d.exists());
+        assert!(paths.wireplumber_conf_d.exists());
+        assert!(paths.pipewire_clock_file().exists());
+        assert!(paths.wireplumber_alsa_file().exists());
     }
 
     #[test]
-    fn import_rejects_duplicate_without_overwrite() {
+    fn loads_defaults_when_no_live_fragments_exist() {
         let temp = TempDir::new().expect("tempdir");
-        let paths = ConfigPaths::for_base(temp.path().join("config"), temp.path().join("state"));
-        let store = FileConfigStore::new(paths);
-        let profile = profile();
+        let (_paths, store) = store_for(&temp);
 
-        store.save_profile(&profile).expect("save profile");
-        let exported = store.export_profile("main").expect("export");
+        let loaded = store.load_config().expect("load");
+        assert_eq!(loaded, StoredConfig::default());
+    }
+
+    #[test]
+    fn saves_clock_and_device_rules_independently() {
+        let temp = TempDir::new().expect("tempdir");
+        let (_paths, store) = store_for(&temp);
+
+        store.save_clock(&clock()).expect("save clock");
+        store.save_device_rule(&device_rule()).expect("save rule");
+
+        // Saving a second rule with its own overrides does not disturb the first.
+        let other = DeviceRule {
+            device_match: DeviceMatch::DeviceName {
+                value: "alsa_card.other".to_owned(),
+            },
+            enabled: true,
+            display_name: None,
+            forced_format: Some(SampleFormat::S32LE),
+            forced_rate: Some(192_000),
+            allowed_rates: vec![48_000, 192_000],
+        };
+        store.save_device_rule(&other).expect("save other rule");
+
+        let loaded = store.load_config().expect("load");
+        assert_eq!(loaded.clock, clock());
+        assert_eq!(loaded.device_rules.len(), 2);
+
+        // Updating one rule in place keeps the others untouched.
+        let mut updated = device_rule();
+        updated.forced_rate = Some(48_000);
+        updated.allowed_rates = vec![48_000];
+        store.save_device_rule(&updated).expect("update rule");
+        let loaded = store.load_config().expect("reload");
+        assert_eq!(loaded.device_rules.len(), 2);
+        assert_eq!(loaded.device_rules[0].forced_rate, Some(48_000));
+    }
+
+    #[test]
+    fn deletes_individual_device_rules() {
+        let temp = TempDir::new().expect("tempdir");
+        let (_paths, store) = store_for(&temp);
+        store.save_device_rule(&device_rule()).expect("save rule");
+
+        let loaded = store.load_config().expect("load");
+        assert_eq!(loaded.device_rules.len(), 1);
+
+        store
+            .delete_device_rule("alsa_output.test")
+            .expect("delete rule");
+        assert!(store.load_config().expect("reload").device_rules.is_empty());
 
         assert!(matches!(
-            store.import_profile(&exported, false),
-            Err(ConfigError::DuplicateProfile(id)) if id == "main"
+            store.delete_device_rule("missing"),
+            Err(ConfigError::DeviceRuleNotFound(key)) if key == "missing"
         ));
     }
 
     #[test]
-    fn duplicates_and_disables_profile_copy() {
+    fn exports_and_imports_config() {
         let temp = TempDir::new().expect("tempdir");
-        let paths = ConfigPaths::for_base(temp.path().join("config"), temp.path().join("state"));
-        let store = FileConfigStore::new(paths);
-        let profile = profile();
+        let (_paths, store) = store_for(&temp);
+        let config = config();
 
-        store.save_profile(&profile).expect("save profile");
-        let copy = store
-            .duplicate_profile("main", "main-copy", "Main Copy")
-            .expect("duplicate");
+        store.save_config(&config).expect("save config");
+        let exported = store.export_config().expect("export");
+        assert!(exported.contains("format_version"));
 
-        assert_eq!(copy.id, "main-copy");
-        assert_eq!(copy.name, "Main Copy");
-        assert!(!copy.enabled);
+        let temp2 = TempDir::new().expect("tempdir");
+        let (_paths2, store2) = store_for(&temp2);
+        let imported = store2.import_config(&exported).expect("import config");
 
-        store
-            .set_profile_enabled("main-copy", true)
-            .expect("enable copy");
-        let profiles = store.load_profiles().expect("profiles");
-        assert!(
-            profiles
-                .iter()
-                .any(|candidate| candidate.id == "main-copy" && candidate.enabled)
-        );
+        assert_eq!(imported, config);
+        assert_eq!(store2.load_config().expect("config"), config);
+    }
+
+    #[test]
+    fn import_rejects_unsupported_version() {
+        let temp = TempDir::new().expect("tempdir");
+        let (_paths, store) = store_for(&temp);
+
+        assert!(matches!(
+            store.import_config("format_version = 99\n[config]\n"),
+            Err(ConfigError::UnsupportedExportVersion(99))
+        ));
     }
 
     #[test]
     fn preview_does_not_write_generated_files() {
         let temp = TempDir::new().expect("tempdir");
-        let paths = ConfigPaths::for_base(temp.path().join("config"), temp.path().join("state"));
-        let store = FileConfigStore::new(paths.clone());
+        let (paths, store) = store_for(&temp);
 
-        let preview = store.preview_profile(&profile()).expect("preview");
+        let preview = store.preview(&config()).expect("preview");
 
         assert_eq!(preview.pipewire_clock_path, paths.pipewire_clock_file());
         assert!(
@@ -911,11 +1269,9 @@ mod tests {
     #[test]
     fn backup_and_restore_generated_files() {
         let temp = TempDir::new().expect("tempdir");
-        let paths = ConfigPaths::for_base(temp.path().join("config"), temp.path().join("state"));
-        let store = FileConfigStore::new(paths.clone());
-        let profile = profile();
+        let (paths, store) = store_for(&temp);
 
-        store.apply_profile(&profile).expect("apply");
+        store.apply(&config()).expect("apply");
         let backup = store.backup_current_generated_files().expect("backup");
         fs::write(paths.pipewire_clock_file(), "changed").expect("overwrite");
 
@@ -933,10 +1289,8 @@ mod tests {
     #[test]
     fn runtime_cache_round_trips() {
         let temp = TempDir::new().expect("tempdir");
-        let paths = ConfigPaths::for_base(temp.path().join("config"), temp.path().join("state"));
-        let store = FileConfigStore::new(paths);
+        let (_paths, store) = store_for(&temp);
         let cache = RuntimeCache {
-            active_profile_id: Some("main".to_owned()),
             last_graph_rate: Some(48_000),
             last_force_rate: None,
             last_allowed_rates: vec![44_100, 48_000],

@@ -3,18 +3,18 @@
 use audioclock_config::{
     ApplyReport, BackupId, ConfigConflict, ConfigPaths, ConfigStore, FileConfigStore,
     GeneratedConfigPreview, RestartPlan, RuntimeCache, ServiceController, ServiceStatus,
-    SystemctlUserServiceController,
+    StoredConfig, SystemctlUserServiceController, export_string,
 };
-use audioclock_core::{ClockConfig, Profile};
+use audioclock_core::{ClockConfig, DeviceMatch, DeviceRule, SampleFormat};
 use audioclock_pipewire::{AudioBackend, AudioSnapshot, ConnectionState, GraphClockState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Overview,
     Devices,
+    DeviceRules,
     Streams,
     Clock,
-    Profiles,
     Diagnostics,
     Settings,
 }
@@ -23,9 +23,9 @@ impl Screen {
     pub const ALL: [Self; 7] = [
         Self::Overview,
         Self::Devices,
+        Self::DeviceRules,
         Self::Streams,
         Self::Clock,
-        Self::Profiles,
         Self::Diagnostics,
         Self::Settings,
     ];
@@ -34,9 +34,9 @@ impl Screen {
         match self {
             Self::Overview => "Overview",
             Self::Devices => "Devices",
+            Self::DeviceRules => "Device Rules",
             Self::Streams => "Streams",
             Self::Clock => "Clock",
-            Self::Profiles => "Profiles",
             Self::Diagnostics => "Diagnostics",
             Self::Settings => "Settings",
         }
@@ -48,8 +48,8 @@ pub struct AppState {
     pub active_screen: Screen,
     pub snapshot: AudioSnapshot,
     pub draft_clock: ClockConfig,
-    pub profiles: Vec<Profile>,
-    pub selected_profile_id: Option<String>,
+    pub draft_device_rules: Vec<DeviceRule>,
+    pub device_rule_match_input: String,
     pub generated_preview: Option<GeneratedConfigPreview>,
     pub conflicts: Vec<ConfigConflict>,
     pub backups: Vec<BackupId>,
@@ -68,8 +68,8 @@ impl Default for AppState {
             active_screen: Screen::Overview,
             snapshot: AudioSnapshot::disconnected(),
             draft_clock: ClockConfig::default(),
-            profiles: Vec::new(),
-            selected_profile_id: None,
+            draft_device_rules: Vec::new(),
+            device_rule_match_input: String::new(),
             generated_preview: None,
             conflicts: Vec::new(),
             backups: Vec::new(),
@@ -92,9 +92,12 @@ impl AppState {
         match ConfigPaths::discover() {
             Ok(paths) => {
                 let store = FileConfigStore::new(paths);
-                match store.load_profiles() {
-                    Ok(profiles) => state.profiles = profiles,
-                    Err(error) => errors.push(format!("profiles: {error}")),
+                match store.load_config() {
+                    Ok(config) => {
+                        state.draft_clock = config.clock;
+                        state.draft_device_rules = config.device_rules;
+                    }
+                    Err(error) => errors.push(format!("config: {error}")),
                 }
                 match store.detect_conflicts() {
                     Ok(conflicts) => state.conflicts = conflicts,
@@ -103,13 +106,6 @@ impl AppState {
                 match store.list_backups() {
                     Ok(backups) => state.backups = backups,
                     Err(error) => errors.push(format!("backups: {error}")),
-                }
-                match store.load_runtime_cache() {
-                    Ok(Some(cache)) => {
-                        state.selected_profile_id = cache.active_profile_id;
-                    }
-                    Ok(None) => {}
-                    Err(error) => errors.push(format!("runtime cache: {error}")),
                 }
             }
             Err(error) => errors.push(format!("config paths: {error}")),
@@ -144,6 +140,14 @@ impl AppState {
         }
     }
 
+    /// Assemble the current editable draft into a config ready to save or apply.
+    pub fn draft_config(&self) -> StoredConfig {
+        StoredConfig {
+            clock: self.draft_clock.clone(),
+            device_rules: self.draft_device_rules.clone(),
+        }
+    }
+
     pub fn reduce(&mut self, message: Message) {
         match message {
             Message::Navigate(screen) => self.active_screen = screen,
@@ -156,32 +160,53 @@ impl AppState {
                 toggle_rate(&mut self.draft_clock.allowed_rates, rate);
             }
             Message::SetForceRate(rate) => self.draft_clock.force_rate = rate,
-            Message::ProfilesLoaded(profiles) => self.profiles = profiles,
-            Message::ProfileSaved(profile) => upsert_profile(&mut self.profiles, profile),
-            Message::ProfileDeleted(id) => {
-                self.profiles.retain(|profile| profile.id != id);
-                if self.selected_profile_id.as_deref() == Some(id.as_str()) {
-                    self.selected_profile_id = None;
-                    self.generated_preview = None;
+            Message::SetDeviceRuleMatchInput(value) => self.device_rule_match_input = value,
+            Message::AddDeviceRule(device_match) => {
+                add_device_rule(&mut self.draft_device_rules, device_match);
+                self.device_rule_match_input.clear();
+            }
+            Message::RemoveDeviceRule(index) => {
+                if index < self.draft_device_rules.len() {
+                    self.draft_device_rules.remove(index);
                 }
             }
-            Message::SelectProfile(id) => self.selected_profile_id = Some(id),
+            Message::ToggleDeviceAllowedRate { index, rate } => {
+                if let Some(rule) = self.draft_device_rules.get_mut(index) {
+                    toggle_rate(&mut rule.allowed_rates, rate);
+                }
+            }
+            Message::SetDeviceForcedFormat { index, format } => {
+                if let Some(rule) = self.draft_device_rules.get_mut(index) {
+                    rule.forced_format = format;
+                }
+            }
+            Message::SetDeviceForcedRate { index, rate } => {
+                if let Some(rule) = self.draft_device_rules.get_mut(index) {
+                    rule.forced_rate = rate;
+                }
+            }
+            Message::ConfigLoaded(config) => {
+                self.draft_clock = config.clock;
+                self.draft_device_rules = config.device_rules;
+            }
             Message::PreviewUpdated(preview) => self.generated_preview = Some(preview),
             Message::ConflictsUpdated(conflicts) => self.conflicts = conflicts,
             Message::BackupsLoaded(backups) => self.backups = backups,
-            Message::ProfileExported(exported) => self.last_export = Some(exported),
+            Message::ConfigExported(exported) => self.last_export = Some(exported),
+            Message::ConfigSaved | Message::DismissError => self.error = None,
             Message::ServiceStatusesUpdated(statuses) => {
                 self.restart_plan = Some(RestartPlan::from_statuses(&statuses));
                 self.service_statuses = statuses;
             }
-            Message::PreviewSelectedProfile
-            | Message::ExportSelectedProfile
-            | Message::ApplySelectedProfile
+            Message::PreviewConfig
+            | Message::ExportConfig
+            | Message::ApplyConfig
+            | Message::SaveConfig
             | Message::RefreshDiagnostics
             | Message::RestartServices
             | Message::RefreshSnapshot => {}
             Message::ApplyStarted => {
-                self.progress = Some("Applying profile".to_owned());
+                self.progress = Some("Applying configuration".to_owned());
                 self.error = None;
             }
             Message::ApplyReportReady(report) => {
@@ -206,7 +231,6 @@ impl AppState {
                 self.progress = None;
                 self.error = Some(message);
             }
-            Message::DismissError => self.error = None,
         }
     }
 }
@@ -226,23 +250,39 @@ pub enum Message {
     SetDefaultRate(u32),
     ToggleAllowedRate(u32),
     SetForceRate(Option<u32>),
-    ProfilesLoaded(Vec<Profile>),
-    ProfileSaved(Profile),
-    ProfileDeleted(String),
-    SelectProfile(String),
+    SetDeviceRuleMatchInput(String),
+    AddDeviceRule(DeviceMatch),
+    RemoveDeviceRule(usize),
+    ToggleDeviceAllowedRate {
+        index: usize,
+        rate: u32,
+    },
+    SetDeviceForcedFormat {
+        index: usize,
+        format: Option<SampleFormat>,
+    },
+    SetDeviceForcedRate {
+        index: usize,
+        rate: Option<u32>,
+    },
+    ConfigLoaded(StoredConfig),
     PreviewUpdated(GeneratedConfigPreview),
     ConflictsUpdated(Vec<ConfigConflict>),
     BackupsLoaded(Vec<BackupId>),
-    ProfileExported(String),
+    ConfigExported(String),
+    ConfigSaved,
     ServiceStatusesUpdated(Vec<ServiceStatus>),
-    PreviewSelectedProfile,
-    ExportSelectedProfile,
-    ApplySelectedProfile,
+    PreviewConfig,
+    ExportConfig,
+    ApplyConfig,
+    SaveConfig,
     RefreshDiagnostics,
     RestartServices,
     RefreshSnapshot,
     ApplyStarted,
-    ApplyFinished { restart_recommended: bool },
+    ApplyFinished {
+        restart_recommended: bool,
+    },
     ApplyReportReady(ApplyReport),
     RestartStarted,
     RestartFinished,
@@ -259,15 +299,11 @@ fn toggle_rate(rates: &mut Vec<u32>, rate: u32) {
     }
 }
 
-fn upsert_profile(profiles: &mut Vec<Profile>, profile: Profile) {
-    if let Some(existing) = profiles
-        .iter_mut()
-        .find(|candidate| candidate.id == profile.id)
-    {
-        *existing = profile;
-    } else {
-        profiles.push(profile);
+fn add_device_rule(rules: &mut Vec<DeviceRule>, device_match: DeviceMatch) {
+    if rules.iter().any(|rule| rule.device_match == device_match) {
+        return;
     }
+    rules.push(DeviceRule::new(device_match));
 }
 
 pub fn empty_connected_snapshot() -> AudioSnapshot {
@@ -288,9 +324,10 @@ pub fn empty_connected_snapshot() -> AudioSnapshot {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppAction {
-    PreviewSelectedProfile,
-    ExportSelectedProfile,
-    ApplySelectedProfile,
+    PreviewConfig,
+    ExportConfig,
+    ApplyConfig,
+    SaveConfig,
     RefreshDiagnostics,
     RestartServices,
 }
@@ -308,23 +345,21 @@ where
     S: ServiceController,
 {
     match action {
-        AppAction::PreviewSelectedProfile => {
-            let profile = selected_profile(state)?;
-            Ok(vec![Message::PreviewUpdated(
-                store
-                    .preview_profile(&profile)
-                    .map_err(|error| error.to_string())?,
-            )])
+        AppAction::PreviewConfig => Ok(vec![Message::PreviewUpdated(
+            store
+                .preview(&state.draft_config())
+                .map_err(|error| error.to_string())?,
+        )]),
+        AppAction::ExportConfig => Ok(vec![Message::ConfigExported(
+            export_string(&state.draft_config()).map_err(|error| error.to_string())?,
+        )]),
+        AppAction::SaveConfig => {
+            store
+                .save_config(&state.draft_config())
+                .map_err(|error| error.to_string())?;
+            Ok(vec![Message::ConfigSaved])
         }
-        AppAction::ExportSelectedProfile => {
-            let profile_id = selected_profile_id(state)?;
-            Ok(vec![Message::ProfileExported(
-                store
-                    .export_profile(profile_id)
-                    .map_err(|error| error.to_string())?,
-            )])
-        }
-        AppAction::ApplySelectedProfile => apply_selected_profile(state, store, backend),
+        AppAction::ApplyConfig => apply_config(state, store, backend),
         AppAction::RefreshDiagnostics => refresh_diagnostics(store, services),
         AppAction::RestartServices => {
             let plan = state
@@ -339,7 +374,7 @@ where
     }
 }
 
-fn apply_selected_profile<C, B>(
+fn apply_config<C, B>(
     state: &AppState,
     store: &C,
     backend: &B,
@@ -348,27 +383,24 @@ where
     C: ConfigStore,
     B: AudioBackend,
 {
-    let profile = selected_profile(state)?;
+    let config = state.draft_config();
     backend
-        .set_allowed_rates_runtime(&profile.clock.allowed_rates)
+        .set_allowed_rates_runtime(&config.clock.allowed_rates)
         .map_err(|error| error.to_string())?;
     backend
-        .set_force_rate(profile.clock.force_rate)
+        .set_force_rate(config.clock.force_rate)
         .map_err(|error| error.to_string())?;
 
-    let report = store
-        .apply_profile(&profile)
-        .map_err(|error| error.to_string())?;
+    let report = store.apply(&config).map_err(|error| error.to_string())?;
     let backups = store.list_backups().map_err(|error| error.to_string())?;
     let conflicts = store
         .detect_conflicts()
         .map_err(|error| error.to_string())?;
     store
         .save_runtime_cache(&RuntimeCache {
-            active_profile_id: Some(profile.id.clone()),
             last_graph_rate: backend.snapshot().graph.active_rate,
-            last_force_rate: profile.clock.force_rate,
-            last_allowed_rates: profile.clock.allowed_rates.clone(),
+            last_force_rate: config.clock.force_rate,
+            last_allowed_rates: config.clock.allowed_rates.clone(),
         })
         .map_err(|error| error.to_string())?;
 
@@ -403,31 +435,15 @@ where
     ])
 }
 
-fn selected_profile_id(state: &AppState) -> std::result::Result<&str, String> {
-    state
-        .selected_profile_id
-        .as_deref()
-        .ok_or_else(|| "no profile is selected".to_owned())
-}
-
-fn selected_profile(state: &AppState) -> std::result::Result<Profile, String> {
-    let id = selected_profile_id(state)?;
-    state
-        .profiles
-        .iter()
-        .find(|profile| profile.id == id)
-        .cloned()
-        .ok_or_else(|| format!("profile {id} was not loaded"))
-}
-
 pub mod iced_shell {
     use crate::{AppAction, AppState, Message, Screen, handle_app_action};
     use audioclock_config::{ConfigPaths, FileConfigStore, SystemctlUserServiceController};
+    use audioclock_core::{COMMON_RATES, DeviceMatch, DeviceRule, SampleFormat};
     use audioclock_pipewire::real::PipeWireBackend;
     use audioclock_pipewire::{AudioBackend, Direction, HardwareFormatInfo, NodeFormatInfo};
     use iced::border::Radius;
     use iced::widget::text::IntoFragment;
-    use iced::widget::{button, column, container, row, rule, scrollable, space, text};
+    use iced::widget::{button, column, container, row, rule, scrollable, space, text, text_input};
     use iced::{Border, Color, Element, Font, Length, Pixels, Subscription, Task, Theme};
     use std::sync::OnceLock;
 
@@ -439,8 +455,6 @@ pub mod iced_shell {
         iced::application(boot, update, view)
             .title("Audioclock")
             .theme(|_: &AppState| Theme::TokyoNight)
-            .font(include_bytes!("../assets/FiraSans-Regular.ttf").as_slice())
-            .default_font(Font::with_name("Fira Sans"))
             .subscription(subscription)
             .antialiasing(true)
             .run()
@@ -461,9 +475,10 @@ pub mod iced_shell {
 
     fn update(state: &mut AppState, message: Message) -> Task<Message> {
         let action = match message {
-            Message::PreviewSelectedProfile => Some(AppAction::PreviewSelectedProfile),
-            Message::ExportSelectedProfile => Some(AppAction::ExportSelectedProfile),
-            Message::ApplySelectedProfile => Some(AppAction::ApplySelectedProfile),
+            Message::PreviewConfig => Some(AppAction::PreviewConfig),
+            Message::ExportConfig => Some(AppAction::ExportConfig),
+            Message::ApplyConfig => Some(AppAction::ApplyConfig),
+            Message::SaveConfig => Some(AppAction::SaveConfig),
             Message::RefreshDiagnostics => Some(AppAction::RefreshDiagnostics),
             Message::RestartServices => Some(AppAction::RestartServices),
             Message::RefreshSnapshot => {
@@ -481,7 +496,7 @@ pub mod iced_shell {
 
         if let Some(action) = action {
             let starting_message = match action {
-                AppAction::ApplySelectedProfile => Some(Message::ApplyStarted),
+                AppAction::ApplyConfig => Some(Message::ApplyStarted),
                 AppAction::RestartServices => Some(Message::RestartStarted),
                 _ => None,
             };
@@ -542,7 +557,7 @@ pub mod iced_shell {
             .size(Pixels(20.0))
             .font(Font {
                 weight: iced::font::Weight::Bold,
-                ..Font::with_name("Fira Sans")
+                ..Font::DEFAULT
             })
             .color(Color::from_rgb(0.85, 0.85, 0.95));
 
@@ -566,7 +581,7 @@ pub mod iced_shell {
                             } else {
                                 iced::font::Weight::Normal
                             },
-                            ..Font::with_name("Fira Sans")
+                            ..Font::DEFAULT
                         }),
                 )
                 .on_press(Message::Navigate(screen))
@@ -638,7 +653,7 @@ pub mod iced_shell {
             .size(Pixels(26.0))
             .font(Font {
                 weight: iced::font::Weight::Bold,
-                ..Font::with_name("Fira Sans")
+                ..Font::DEFAULT
             });
 
         let mut content = column![status_strip].spacing(CONTENT_SPACING);
@@ -757,7 +772,7 @@ pub mod iced_shell {
                 .size(Pixels(14.0))
                 .font(Font {
                     weight: iced::font::Weight::Bold,
-                    ..Font::with_name("Fira Sans")
+                    ..Font::DEFAULT
                 })
                 .color(Color::from_rgb(1.0, 0.4, 0.4)),
             text(error.as_str())
@@ -797,7 +812,7 @@ pub mod iced_shell {
                 .size(Pixels(14.0))
                 .font(Font {
                     weight: iced::font::Weight::Bold,
-                    ..Font::with_name("Fira Sans")
+                    ..Font::DEFAULT
                 })
                 .color(Color::from_rgb(0.4, 0.8, 1.0)),
             text(progress.as_str())
@@ -828,9 +843,9 @@ pub mod iced_shell {
         match state.active_screen {
             Screen::Overview => overview(state),
             Screen::Devices => devices(state),
+            Screen::DeviceRules => device_rules(state),
             Screen::Streams => streams(state),
             Screen::Clock => clock(state),
-            Screen::Profiles => profiles(state),
             Screen::Diagnostics => diagnostics(state),
             Screen::Settings => settings(state),
         }
@@ -897,7 +912,7 @@ pub mod iced_shell {
                         .size(Pixels(15.0))
                         .font(Font {
                             weight: iced::font::Weight::Bold,
-                            ..Font::with_name("Fira Sans")
+                            ..Font::DEFAULT
                         })
                         .color(Color::from_rgb(1.0, 0.8, 0.3)),
                     warnings,
@@ -917,7 +932,7 @@ pub mod iced_shell {
                     .color(Color::from_rgb(0.6, 0.6, 0.7)),
                 text(value.to_string()).size(Pixels(32.0)).font(Font {
                     weight: iced::font::Weight::Bold,
-                    ..Font::with_name("Fira Sans")
+                    ..Font::DEFAULT
                 }),
             ]
             .spacing(4),
@@ -951,20 +966,39 @@ pub mod iced_shell {
             .devices
             .iter()
             .fold(column!().spacing(10), |content, device| {
+                let key = device.id.stable_key.clone();
+                let has_rule = state
+                    .draft_device_rules
+                    .iter()
+                    .any(|rule| rule.device_match.key() == key);
+                let add_rule = if has_rule {
+                    button(text("Rule in editor").size(Pixels(13.0)))
+                        .style(button::secondary)
+                        .padding([4, 12])
+                } else {
+                    button(text("Add device rule").size(Pixels(13.0)))
+                        .on_press(Message::AddDeviceRule(DeviceMatch::NodeName {
+                            value: key.clone(),
+                        }))
+                        .style(button::primary)
+                        .padding([4, 12])
+                };
+
                 content.push(card(
                     column![
                         text(&device.display_name).size(Pixels(17.0)).font(Font {
                             weight: iced::font::Weight::Semibold,
-                            ..Font::with_name("Fira Sans")
+                            ..Font::DEFAULT
                         }),
                         rule::horizontal(1),
-                        kv_row("Key", device.id.stable_key.clone()),
+                        kv_row("Key", key),
                         kv_row("Direction", direction_label(device.direction).to_owned()),
                         kv_row("PipeWire format", node_format_label(&device.active_format),),
                         kv_row(
                             "Hardware format",
                             hardware_format_label(&device.hardware_format),
                         ),
+                        row![space::horizontal(), add_rule].align_y(iced::Alignment::Center),
                     ]
                     .spacing(6),
                 ))
@@ -994,7 +1028,7 @@ pub mod iced_shell {
                     column![
                         text(name).size(Pixels(17.0)).font(Font {
                             weight: iced::font::Weight::Semibold,
-                            ..Font::with_name("Fira Sans")
+                            ..Font::DEFAULT
                         }),
                         rule::horizontal(1),
                         kv_row("Node", stream.node_name.clone()),
@@ -1028,6 +1062,19 @@ pub mod iced_shell {
                 .join(", ")
         };
 
+        let runtime_allowed = if state.snapshot.graph.allowed_rates.is_empty() {
+            "none".to_owned()
+        } else {
+            state
+                .snapshot
+                .graph
+                .allowed_rates
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+
         card(
             column![
                 subheading("Draft Clock Configuration"),
@@ -1035,7 +1082,7 @@ pub mod iced_shell {
                     "Default rate",
                     format!("{} Hz", state.draft_clock.default_rate),
                 ),
-                kv_row("Allowed rates", allowed),
+                kv_row("Allowed rates", format!("{allowed} Hz")),
                 kv_row(
                     "Force rate",
                     format_rate_value(state.draft_clock.force_rate)
@@ -1043,129 +1090,228 @@ pub mod iced_shell {
                 rule::horizontal(1),
                 subheading("Runtime"),
                 kv_row(
-                    "Graph rate",
+                    "Active graph rate",
                     format_rate_value(state.snapshot.graph.active_rate),
                 ),
                 kv_row(
                     "Default rate",
                     format_rate_value(state.snapshot.graph.default_rate),
                 ),
+                kv_row("Allowed rates", format!("{runtime_allowed} Hz")),
+                kv_row(
+                    "Force rate",
+                    format_rate_value(state.snapshot.graph.force_rate),
+                ),
             ]
             .spacing(8),
         )
     }
 
-    #[allow(clippy::too_many_lines)]
-    fn profiles(state: &AppState) -> Element<'_, Message> {
+    fn device_rules(state: &AppState) -> Element<'_, Message> {
+        let save_button = button(text("Save").size(Pixels(14.0)))
+            .on_press(Message::SaveConfig)
+            .style(button::primary)
+            .padding([6, 16]);
+
+        let status_line = format!("{} device rule(s)", state.draft_device_rules.len());
+
         let toolbar = card(
-            row![
-                button(text("Preview").size(Pixels(14.0)))
-                    .on_press(Message::PreviewSelectedProfile)
-                    .style(button::secondary)
-                    .padding([6, 16]),
-                button(text("Export").size(Pixels(14.0)))
-                    .on_press(Message::ExportSelectedProfile)
-                    .style(button::secondary)
-                    .padding([6, 16]),
-                button(text("Apply").size(Pixels(14.0)))
-                    .on_press(Message::ApplySelectedProfile)
-                    .style(button::primary)
-                    .padding([6, 16]),
+            column![
+                row![
+                    text(status_line)
+                        .size(Pixels(14.0))
+                        .color(Color::from_rgb(0.6, 0.6, 0.7)),
+                    space::horizontal(),
+                    save_button,
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
+                text(
+                    "Per-device overrides: allowed clock rates map to WirePlumber \
+                     audio.allowed-rates; bit depth maps to a forced audio.format. \
+                     Each rule is independent — toggle or remove one without affecting \
+                     the others."
+                )
+                .size(Pixels(12.0))
+                .color(Color::from_rgb(0.55, 0.55, 0.65)),
             ]
             .spacing(8),
         );
 
-        let mut content = column![toolbar].spacing(12);
+        let mut add_button = button(text("Add rule").size(Pixels(13.0)))
+            .style(button::secondary)
+            .padding([6, 14]);
+        if !state.device_rule_match_input.trim().is_empty() {
+            let value = state.device_rule_match_input.trim().to_owned();
+            add_button =
+                add_button.on_press(Message::AddDeviceRule(DeviceMatch::NodeName { value }));
+        }
+        let add_card = card(
+            column![
+                subheading("Add device rule"),
+                row![
+                    text_input(
+                        "node.name (e.g. alsa_output.usb-Focusrite)",
+                        &state.device_rule_match_input,
+                    )
+                    .on_input(Message::SetDeviceRuleMatchInput)
+                    .padding([6, 10])
+                    .width(Length::Fill),
+                    add_button,
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
+            ]
+            .spacing(8),
+        );
 
-        if state.profiles.is_empty() {
+        let mut content = column![toolbar, add_card].spacing(12);
+
+        if state.draft_device_rules.is_empty() {
             content = content.push(card(
-                text("No saved profiles")
+                text("No device rules yet. Add one above or from the Devices tab.")
                     .size(Pixels(15.0))
                     .color(Color::from_rgb(0.6, 0.6, 0.7)),
             ));
+            return content.into();
         }
 
-        for profile in &state.profiles {
-            let is_selected = state.selected_profile_id.as_deref() == Some(profile.id.as_str());
-            let profile_card = card(
-                row![
-                    column![
-                        text(&profile.name).size(Pixels(16.0)).font(Font {
-                            weight: iced::font::Weight::Semibold,
-                            ..Font::with_name("Fira Sans")
-                        }),
-                        text(format!("{} device rules", profile.device_rules.len()))
-                            .size(Pixels(13.0))
-                            .color(Color::from_rgb(0.6, 0.6, 0.7)),
-                    ]
-                    .spacing(2)
-                    .width(Length::FillPortion(3)),
-                    container(
-                        text(if profile.enabled {
-                            "enabled"
-                        } else {
-                            "disabled"
-                        })
-                        .size(Pixels(13.0))
-                        .color(if profile.enabled {
-                            Color::from_rgb(0.3, 0.85, 0.4)
-                        } else {
-                            Color::from_rgb(0.7, 0.7, 0.3)
-                        }),
-                    )
-                    .width(Length::FillPortion(1))
-                    .align_x(iced::alignment::Horizontal::Right),
-                    container(
-                        button(text("Select").size(Pixels(13.0)))
-                            .on_press(Message::SelectProfile(profile.id.clone()))
-                            .style(if is_selected {
-                                button::primary
-                            } else {
-                                button::secondary
-                            })
-                            .padding([4, 12]),
-                    )
-                    .width(Length::Shrink)
-                    .align_x(iced::alignment::Horizontal::Right),
-                ]
-                .spacing(12)
-                .align_y(iced::Alignment::Center),
-            );
-            content = content.push(profile_card);
-        }
-
-        if let Some(selected) = &state.selected_profile_id {
-            content = content.push(card(
-                column![
-                    kv_row("Selected", selected.clone()),
-                    state.generated_preview.as_ref().map(|preview| kv_row(
-                        "Preview",
-                        format!(
-                            "{} + {}",
-                            preview.pipewire_clock_path.display(),
-                            preview.wireplumber_alsa_path.display()
-                        ),
-                    )),
-                    state
-                        .last_export
-                        .as_ref()
-                        .map(|export| kv_row("Export", format!("{} bytes", export.len()),)),
-                    state.last_apply_report.as_ref().map(|report| kv_row(
-                        "Applied",
-                        format!(
-                            "{} + {}",
-                            report.pipewire_fragment.display(),
-                            report.wireplumber_fragment.display()
-                        ),
-                    )),
-                ]
-                .spacing(6),
-            ));
+        for (index, rule) in state.draft_device_rules.iter().enumerate() {
+            content = content.push(device_rule_card(index, rule));
         }
 
         content.into()
     }
 
+    fn device_rule_card(index: usize, rule: &DeviceRule) -> Element<'static, Message> {
+        let header = row![
+            text(rule.device_match.key().to_owned())
+                .size(Pixels(16.0))
+                .font(Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..Font::DEFAULT
+                }),
+            space::horizontal(),
+            button(text("Remove").size(Pixels(13.0)))
+                .on_press(Message::RemoveDeviceRule(index))
+                .style(button::danger)
+                .padding([4, 12]),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center);
+
+        let allowed_chips = COMMON_RATES.iter().fold(row![].spacing(6), |chips, &rate| {
+            let active = rule.allowed_rates.contains(&rate);
+            chips.push(chip(
+                rate_khz(rate),
+                active,
+                Message::ToggleDeviceAllowedRate { index, rate },
+            ))
+        });
+
+        let forced_rate_chips = COMMON_RATES.iter().fold(
+            row![chip(
+                "off".to_owned(),
+                rule.forced_rate.is_none(),
+                Message::SetDeviceForcedRate { index, rate: None },
+            )]
+            .spacing(6),
+            |chips, &rate| {
+                let active = rule.forced_rate == Some(rate);
+                chips.push(chip(
+                    rate_khz(rate),
+                    active,
+                    Message::SetDeviceForcedRate {
+                        index,
+                        rate: Some(rate),
+                    },
+                ))
+            },
+        );
+
+        let format_chips = known_sample_formats().into_iter().fold(
+            row![chip(
+                "off".to_owned(),
+                rule.forced_format.is_none(),
+                Message::SetDeviceForcedFormat {
+                    index,
+                    format: None,
+                },
+            )]
+            .spacing(6),
+            |chips, format| {
+                let active = rule.forced_format.as_ref() == Some(&format);
+                let label = format.to_string();
+                chips.push(chip(
+                    label,
+                    active,
+                    Message::SetDeviceForcedFormat {
+                        index,
+                        format: Some(format),
+                    },
+                ))
+            },
+        );
+
+        card(
+            column![
+                header,
+                rule::horizontal(1),
+                chip_section("Allowed clock rates (override)", allowed_chips),
+                chip_section("Forced rate", forced_rate_chips),
+                chip_section("Bit depth (forced format)", format_chips),
+            ]
+            .spacing(10),
+        )
+    }
+
+    fn chip_section<'a>(
+        label: &'static str,
+        chips: impl Into<Element<'a, Message>>,
+    ) -> Element<'a, Message> {
+        column![
+            text(label)
+                .size(Pixels(13.0))
+                .color(Color::from_rgb(0.6, 0.6, 0.7)),
+            chips.into(),
+        ]
+        .spacing(6)
+        .into()
+    }
+
+    fn chip(label: String, active: bool, message: Message) -> Element<'static, Message> {
+        button(text(label).size(Pixels(12.0)))
+            .on_press(message)
+            .style(if active {
+                button::primary
+            } else {
+                button::secondary
+            })
+            .padding([4, 10])
+            .into()
+    }
+
+    fn known_sample_formats() -> [SampleFormat; 5] {
+        [
+            SampleFormat::S16LE,
+            SampleFormat::S24LE,
+            SampleFormat::S24_3LE,
+            SampleFormat::S32LE,
+            SampleFormat::F32LE,
+        ]
+    }
+
+    fn rate_khz(rate: u32) -> String {
+        let whole = rate / 1000;
+        let frac = (rate % 1000) / 100;
+        if frac == 0 {
+            format!("{whole}k")
+        } else {
+            format!("{whole}.{frac}k")
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
     fn diagnostics(state: &AppState) -> Element<'_, Message> {
         let toolbar = card(
             row![
@@ -1210,7 +1356,7 @@ pub mod iced_shell {
                         .size(Pixels(15.0))
                         .font(Font {
                             weight: iced::font::Weight::Bold,
-                            ..Font::with_name("Fira Sans")
+                            ..Font::DEFAULT
                         })
                         .color(Color::from_rgb(1.0, 0.5, 0.3)),
                     conflict_items,
@@ -1279,7 +1425,7 @@ pub mod iced_shell {
                         "no".to_owned()
                     },
                 ),
-                kv_row("Saved profiles", state.profiles.len().to_string()),
+                kv_row("Device rules", state.draft_device_rules.len().to_string()),
                 kv_row("Known backups", state.backups.len().to_string()),
             ]
             .spacing(8),
@@ -1289,7 +1435,7 @@ pub mod iced_shell {
     fn subheading<'a>(content: impl IntoFragment<'a>) -> iced::widget::Text<'a> {
         text(content).size(Pixels(16.0)).font(Font {
             weight: iced::font::Weight::Semibold,
-            ..Font::with_name("Fira Sans")
+            ..Font::DEFAULT
         })
     }
 
@@ -1335,7 +1481,14 @@ pub mod iced_shell {
         let channels = format
             .channels
             .map_or_else(|| "?".to_owned(), |channels| channels.to_string());
-        format!("{} / {rate} Hz / {channels} ch", format.sample_format)
+        let depth = format
+            .sample_format
+            .bit_depth()
+            .map_or_else(|| "?".to_owned(), |depth| format!("{depth}-bit"));
+        format!(
+            "{depth} {sample} / {rate} Hz / {channels} ch",
+            sample = format.sample_format,
+        )
     }
 }
 
@@ -1367,20 +1520,30 @@ mod tests {
         }
     }
 
-    fn profile(id: &str) -> Profile {
-        Profile {
-            id: id.to_owned(),
-            name: "Profile".to_owned(),
-            clock: ClockConfig::default(),
-            device_rules: vec![DeviceRule {
-                device_match: DeviceMatch::NodeName {
-                    value: "alsa_output.test".to_owned(),
-                },
-                display_name: None,
-                forced_format: Some(SampleFormat::S16LE),
-                forced_rate: None,
-            }],
+    fn device_rule() -> DeviceRule {
+        DeviceRule {
+            device_match: DeviceMatch::NodeName {
+                value: "alsa_output.test".to_owned(),
+            },
             enabled: true,
+            display_name: None,
+            forced_format: Some(SampleFormat::S16LE),
+            forced_rate: None,
+            allowed_rates: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn device_rule_fixture_is_enabled_with_a_forced_format() {
+        let rule = device_rule();
+        assert!(rule.enabled);
+        assert!(rule.has_overrides());
+    }
+
+    fn draft_state() -> AppState {
+        AppState {
+            snapshot: empty_connected_snapshot(),
+            ..AppState::default()
         }
     }
 
@@ -1388,15 +1551,6 @@ mod tests {
         let temp = TempDir::new().expect("tempdir");
         let paths = ConfigPaths::for_base(temp.path().join("config"), temp.path().join("state"));
         (temp, FileConfigStore::new(paths))
-    }
-
-    fn selected_state(profile: Profile) -> AppState {
-        AppState {
-            profiles: vec![profile],
-            selected_profile_id: Some("main".to_owned()),
-            snapshot: empty_connected_snapshot(),
-            ..AppState::default()
-        }
     }
 
     fn fake_services() -> FakeServices {
@@ -1441,40 +1595,13 @@ mod tests {
         let mut state = AppState::default();
 
         state.reduce(Message::ApplyStarted);
-        assert_eq!(state.progress, Some("Applying profile".to_owned()));
+        assert_eq!(state.progress, Some("Applying configuration".to_owned()));
 
         state.reduce(Message::ApplyFinished {
             restart_recommended: true,
         });
         assert_eq!(state.progress, None);
         assert!(state.pending_restart);
-    }
-
-    #[test]
-    fn reducer_upserts_and_deletes_profiles() {
-        let mut state = AppState::default();
-
-        state.reduce(Message::ProfileSaved(profile("main")));
-        state.reduce(Message::ProfileSaved(Profile {
-            name: "Renamed".to_owned(),
-            ..profile("main")
-        }));
-
-        assert_eq!(state.profiles.len(), 1);
-        assert_eq!(state.profiles[0].name, "Renamed");
-
-        state.reduce(Message::SelectProfile("main".to_owned()));
-        state.reduce(Message::PreviewUpdated(GeneratedConfigPreview {
-            pipewire_clock_path: PathBuf::from("clock.conf"),
-            pipewire_clock_contents: "clock".to_owned(),
-            wireplumber_alsa_path: PathBuf::from("alsa.conf"),
-            wireplumber_alsa_contents: "alsa".to_owned(),
-        }));
-        state.reduce(Message::ProfileDeleted("main".to_owned()));
-
-        assert!(state.profiles.is_empty());
-        assert_eq!(state.selected_profile_id, None);
-        assert_eq!(state.generated_preview, None);
     }
 
     #[test]
@@ -1489,7 +1616,7 @@ mod tests {
         state.reduce(Message::BackupsLoaded(vec![BackupId(
             "backup-1".to_owned(),
         )]));
-        state.reduce(Message::ProfileExported("format_version = 1".to_owned()));
+        state.reduce(Message::ConfigExported("format_version = 1".to_owned()));
 
         assert_eq!(state.conflicts, vec![conflict]);
         assert_eq!(state.backups, vec![BackupId("backup-1".to_owned())]);
@@ -1546,11 +1673,9 @@ mod tests {
     }
 
     #[test]
-    fn action_previews_and_exports_selected_profile() {
+    fn action_previews_and_exports_draft_config() {
         let (_temp, store) = temp_store();
-        let profile = profile("main");
-        store.save_profile(&profile).expect("save");
-        let state = selected_state(profile);
+        let state = draft_state();
         let backend = MemoryBackend::new(state.snapshot.clone());
         let services = fake_services();
 
@@ -1559,42 +1684,30 @@ mod tests {
             &store,
             &backend,
             &services,
-            AppAction::PreviewSelectedProfile,
+            AppAction::PreviewConfig,
         )
         .expect("preview");
         assert!(matches!(preview.as_slice(), [Message::PreviewUpdated(_)]));
 
-        let export = handle_app_action(
-            &state,
-            &store,
-            &backend,
-            &services,
-            AppAction::ExportSelectedProfile,
-        )
-        .expect("export");
+        let export =
+            handle_app_action(&state, &store, &backend, &services, AppAction::ExportConfig)
+                .expect("export");
         assert!(
-            matches!(export.as_slice(), [Message::ProfileExported(text)] if text.contains("format_version"))
+            matches!(export.as_slice(), [Message::ConfigExported(text)] if text.contains("format_version"))
         );
     }
 
     #[test]
-    fn action_applies_profile_to_runtime_and_generated_files() {
+    fn action_applies_draft_to_runtime_and_generated_files() {
         let (_temp, store) = temp_store();
-        let mut profile = profile("main");
-        profile.clock.force_rate = Some(44_100);
-        store.save_profile(&profile).expect("save");
-        let state = selected_state(profile);
+        let mut state = draft_state();
+        state.draft_clock.force_rate = Some(44_100);
         let backend = MemoryBackend::new(state.snapshot.clone());
         let services = fake_services();
 
-        let messages = handle_app_action(
-            &state,
-            &store,
-            &backend,
-            &services,
-            AppAction::ApplySelectedProfile,
-        )
-        .expect("apply");
+        let messages =
+            handle_app_action(&state, &store, &backend, &services, AppAction::ApplyConfig)
+                .expect("apply");
 
         assert!(messages.iter().any(|message| matches!(
             message,
@@ -1606,6 +1719,41 @@ mod tests {
         assert!(store.paths().pipewire_clock_file().exists());
         assert!(store.paths().wireplumber_alsa_file().exists());
         assert_ne!(store.load_runtime_cache().expect("cache"), None);
+    }
+
+    #[test]
+    fn action_saves_draft_config_to_disk() {
+        let (_temp, store) = temp_store();
+        let mut state = draft_state();
+        state.draft_device_rules = vec![DeviceRule {
+            device_match: DeviceMatch::NodeName {
+                value: "alsa_output.test".to_owned(),
+            },
+            enabled: true,
+            display_name: None,
+            forced_format: Some(SampleFormat::S24LE),
+            forced_rate: Some(96_000),
+            allowed_rates: vec![48_000, 96_000],
+        }];
+        let backend = MemoryBackend::new(state.snapshot.clone());
+        let services = fake_services();
+
+        let messages =
+            handle_app_action(&state, &store, &backend, &services, AppAction::SaveConfig)
+                .expect("save");
+        assert!(matches!(messages.as_slice(), [Message::ConfigSaved]));
+
+        let saved = store.load_config().expect("config");
+        assert_eq!(saved.device_rules.len(), 1);
+        assert_eq!(saved.device_rules[0].allowed_rates, vec![48_000, 96_000]);
+
+        // The override materializes into the generated WirePlumber fragment.
+        let preview = store.preview(&saved).expect("preview");
+        assert!(
+            preview
+                .wireplumber_alsa_contents
+                .contains("audio.allowed-rates = [ 48000 96000 ]")
+        );
     }
 
     #[test]
@@ -1641,5 +1789,89 @@ mod tests {
                 .iter()
                 .any(|message| matches!(message, Message::RestartFinished))
         );
+    }
+
+    #[test]
+    fn reducer_edits_draft_device_rules_independently() {
+        let mut state = AppState::default();
+        let device_match = DeviceMatch::NodeName {
+            value: "alsa_output.usb".to_owned(),
+        };
+
+        state.reduce(Message::SetDeviceRuleMatchInput(
+            "alsa_output.usb".to_owned(),
+        ));
+        assert_eq!(state.device_rule_match_input, "alsa_output.usb");
+
+        // Adding consumes the typed match and clears the input buffer.
+        state.reduce(Message::AddDeviceRule(device_match.clone()));
+        assert!(state.device_rule_match_input.is_empty());
+        assert_eq!(state.draft_device_rules.len(), 1);
+
+        // A rule for the same device is not added twice.
+        state.reduce(Message::AddDeviceRule(device_match));
+        assert_eq!(state.draft_device_rules.len(), 1);
+
+        state.reduce(Message::ToggleDeviceAllowedRate {
+            index: 0,
+            rate: 96_000,
+        });
+        state.reduce(Message::ToggleDeviceAllowedRate {
+            index: 0,
+            rate: 44_100,
+        });
+        assert_eq!(
+            state.draft_device_rules[0].allowed_rates,
+            vec![44_100, 96_000]
+        );
+
+        // Toggling an already-allowed rate removes it.
+        state.reduce(Message::ToggleDeviceAllowedRate {
+            index: 0,
+            rate: 44_100,
+        });
+        assert_eq!(state.draft_device_rules[0].allowed_rates, vec![96_000]);
+
+        state.reduce(Message::SetDeviceForcedFormat {
+            index: 0,
+            format: Some(SampleFormat::S24LE),
+        });
+        state.reduce(Message::SetDeviceForcedRate {
+            index: 0,
+            rate: Some(96_000),
+        });
+        assert_eq!(
+            state.draft_device_rules[0].forced_format,
+            Some(SampleFormat::S24LE)
+        );
+        assert_eq!(state.draft_device_rules[0].forced_rate, Some(96_000));
+
+        // Adding a second, different rule leaves the first untouched.
+        let other_match = DeviceMatch::NodeName {
+            value: "alsa_output.hdmi".to_owned(),
+        };
+        state.reduce(Message::AddDeviceRule(other_match));
+        assert_eq!(state.draft_device_rules.len(), 2);
+        assert_eq!(
+            state.draft_device_rules[0].device_match,
+            DeviceMatch::NodeName {
+                value: "alsa_output.usb".to_owned(),
+            }
+        );
+        assert_eq!(
+            state.draft_device_rules[0].forced_format,
+            Some(SampleFormat::S24LE)
+        );
+
+        // Removing the second rule does not affect the first.
+        state.reduce(Message::RemoveDeviceRule(1));
+        assert_eq!(state.draft_device_rules.len(), 1);
+        assert_eq!(
+            state.draft_device_rules[0].forced_format,
+            Some(SampleFormat::S24LE)
+        );
+
+        state.reduce(Message::RemoveDeviceRule(0));
+        assert!(state.draft_device_rules.is_empty());
     }
 }

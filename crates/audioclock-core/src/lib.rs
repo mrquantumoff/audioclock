@@ -48,6 +48,18 @@ impl SampleFormat {
         }
     }
 
+    /// Bit depth carried by this sample format, when it is a known PCM format.
+    ///
+    /// `F32LE` is reported as 32-bit since that is its container width.
+    pub fn bit_depth(&self) -> Option<u32> {
+        match self {
+            Self::S16LE => Some(16),
+            Self::S24LE | Self::S24_3LE => Some(24),
+            Self::S32LE | Self::F32LE => Some(32),
+            Self::Unknown(_) => None,
+        }
+    }
+
     pub fn from_alsa_hw_params(value: &str) -> Self {
         match value.trim() {
             "S16_LE" | "S16LE" => Self::S16LE,
@@ -87,15 +99,135 @@ impl Default for ClockConfig {
     }
 }
 
+impl ClockConfig {
+    /// Validate the graph-wide clock, returning any non-fatal warnings.
+    pub fn validate(&self) -> Result<Vec<ValidationWarning>, ValidationError> {
+        validate_clock(self)?;
+        let mut warnings = uncommon_rate_warnings(self.allowed_rates.iter().copied());
+        if let Some(rate) = self.force_rate {
+            validate_rate(rate)?;
+            if !COMMON_RATES.contains(&rate) {
+                warnings.push(ValidationWarning::UncommonRate {
+                    field: "clock.force_rate",
+                    rate,
+                });
+            }
+        }
+        Ok(warnings)
+    }
+}
+
+/// A standalone, independently editable override for a single audio device.
+///
+/// Device rules are top-level entities: each one is matched, validated, and
+/// applied on its own. A rule is "in effect" exactly when it has at least one
+/// override; rules with no overrides are simply absent from the generated
+/// fragment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceRule {
     pub device_match: DeviceMatch,
+    /// Whether this rule contributes to the generated `WirePlumber` config.
+    ///
+    /// Held over from the historical profile model for export compatibility,
+    /// but the GUI no longer exposes a way to flip it. Importing an
+    /// `enabled = false` rule drops it from the generated fragment.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forced_format: Option<SampleFormat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forced_rate: Option<u32>,
+    /// Per-device override for the clock rates this device is allowed to run at.
+    ///
+    /// Empty means "no override": the device follows the graph-wide allowed
+    /// rates. When set, these become the device's `audio.allowed-rates`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_rates: Vec<u32>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl DeviceRule {
+    /// Build a rule for `device_match` with no overrides set.
+    pub fn new(device_match: DeviceMatch) -> Self {
+        Self {
+            device_match,
+            enabled: true,
+            display_name: None,
+            forced_format: None,
+            forced_rate: None,
+            allowed_rates: Vec::new(),
+        }
+    }
+
+    /// Whether this rule actually overrides anything in the generated config.
+    pub fn has_overrides(&self) -> bool {
+        self.forced_format.is_some() || self.forced_rate.is_some() || !self.allowed_rates.is_empty()
+    }
+
+    /// Validate this single rule in isolation, returning any non-fatal warnings.
+    pub fn validate(&self) -> Result<Vec<ValidationWarning>, ValidationError> {
+        if self.device_match.key().trim().is_empty() {
+            return Err(ValidationError::EmptyDeviceMatch);
+        }
+        if let Some(SampleFormat::Unknown(value)) = &self.forced_format {
+            return Err(ValidationError::UnsupportedForcedFormat(value.clone()));
+        }
+
+        let mut warnings = Vec::new();
+        let mut allowed = BTreeSet::new();
+        for rate in &self.allowed_rates {
+            validate_rate(*rate)?;
+            if !allowed.insert(*rate) {
+                return Err(ValidationError::DuplicateRate(*rate));
+            }
+            if !COMMON_RATES.contains(rate) {
+                warnings.push(ValidationWarning::UncommonRate {
+                    field: "device_rule.allowed_rates",
+                    rate: *rate,
+                });
+            }
+        }
+
+        if let Some(rate) = self.forced_rate {
+            validate_rate(rate)?;
+            if !allowed.is_empty() && !allowed.contains(&rate) {
+                return Err(ValidationError::ForcedRateNotAllowed(rate));
+            }
+            if !COMMON_RATES.contains(&rate) {
+                warnings.push(ValidationWarning::UncommonRate {
+                    field: "device_rule.forced_rate",
+                    rate,
+                });
+            }
+        }
+
+        Ok(warnings)
+    }
+}
+
+/// Validate a flat collection of independent device rules.
+///
+/// Each rule is validated on its own, and the set is checked for duplicate
+/// device matches.
+pub fn validate_device_rules(
+    rules: &[DeviceRule],
+) -> Result<Vec<ValidationWarning>, ValidationError> {
+    let mut warnings = Vec::new();
+    let mut seen_devices = BTreeSet::new();
+    for rule in rules {
+        warnings.extend(rule.validate()?);
+        if !seen_devices.insert(rule.device_match.clone()) {
+            return Err(ValidationError::DuplicateDeviceRule(
+                rule.device_match.key().to_owned(),
+            ));
+        }
+    }
+    Ok(warnings)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -110,58 +242,6 @@ impl DeviceMatch {
         match self {
             Self::NodeName { value } | Self::DeviceName { value } => value,
         }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Profile {
-    pub id: String,
-    pub name: String,
-    pub clock: ClockConfig,
-    #[serde(default)]
-    pub device_rules: Vec<DeviceRule>,
-    pub enabled: bool,
-}
-
-impl Profile {
-    pub fn validate(&self) -> Result<Vec<ValidationWarning>, ValidationError> {
-        validate_clock(&self.clock)?;
-        let mut warnings = uncommon_rate_warnings(self.clock.allowed_rates.iter().copied());
-        if let Some(rate) = self.clock.force_rate {
-            validate_rate(rate)?;
-            if !COMMON_RATES.contains(&rate) {
-                warnings.push(ValidationWarning::UncommonRate {
-                    field: "clock.force_rate",
-                    rate,
-                });
-            }
-        }
-
-        let mut seen_devices = BTreeSet::new();
-        for rule in &self.device_rules {
-            if rule.device_match.key().trim().is_empty() {
-                return Err(ValidationError::EmptyDeviceMatch);
-            }
-            if !seen_devices.insert(rule.device_match.clone()) {
-                return Err(ValidationError::DuplicateDeviceRule(
-                    rule.device_match.key().to_owned(),
-                ));
-            }
-            if let Some(SampleFormat::Unknown(value)) = &rule.forced_format {
-                return Err(ValidationError::UnsupportedForcedFormat(value.clone()));
-            }
-            if let Some(rate) = rule.forced_rate {
-                validate_rate(rate)?;
-                if !COMMON_RATES.contains(&rate) {
-                    warnings.push(ValidationWarning::UncommonRate {
-                        field: "device_rule.forced_rate",
-                        rate,
-                    });
-                }
-            }
-        }
-
-        Ok(warnings)
     }
 }
 
@@ -180,6 +260,8 @@ pub enum ValidationError {
     DuplicateRate(u32),
     #[error("default rate {0} must be included in allowed rates")]
     DefaultRateNotAllowed(u32),
+    #[error("forced rate {0} must be included in the device's allowed rates")]
+    ForcedRateNotAllowed(u32),
     #[error("device match cannot be empty")]
     EmptyDeviceMatch,
     #[error("duplicate device rule for {0}")]
@@ -226,104 +308,28 @@ fn uncommon_rate_warnings(rates: impl Iterator<Item = u32>) -> Vec<ValidationWar
         .collect()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProfileDiff {
-    pub entries: Vec<ProfileDiffEntry>,
-}
-
-impl ProfileDiff {
-    pub fn between(left: &Profile, right: &Profile) -> Self {
-        let mut entries = Vec::new();
-
-        push_change(&mut entries, "name", &left.name, &right.name);
-        push_change(
-            &mut entries,
-            "enabled",
-            &left.enabled.to_string(),
-            &right.enabled.to_string(),
-        );
-        push_change(
-            &mut entries,
-            "clock.default_rate",
-            &left.clock.default_rate.to_string(),
-            &right.clock.default_rate.to_string(),
-        );
-        push_change(
-            &mut entries,
-            "clock.allowed_rates",
-            &format!("{:?}", left.clock.allowed_rates),
-            &format!("{:?}", right.clock.allowed_rates),
-        );
-        push_change(
-            &mut entries,
-            "clock.force_rate",
-            &format!("{:?}", left.clock.force_rate),
-            &format!("{:?}", right.clock.force_rate),
-        );
-        push_change(
-            &mut entries,
-            "device_rules",
-            &format!("{:?}", left.device_rules),
-            &format!("{:?}", right.device_rules),
-        );
-
-        Self { entries }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProfileDiffEntry {
-    pub field: String,
-    pub before: String,
-    pub after: String,
-}
-
-fn push_change<T: AsRef<str>>(
-    entries: &mut Vec<ProfileDiffEntry>,
-    field: &str,
-    before: T,
-    after: T,
-) {
-    let before = before.as_ref();
-    let after = after.as_ref();
-    if before != after {
-        entries.push(ProfileDiffEntry {
-            field: field.to_owned(),
-            before: before.to_owned(),
-            after: after.to_owned(),
-        });
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
-    fn profile() -> Profile {
-        Profile {
-            id: "studio".to_owned(),
-            name: "Studio".to_owned(),
-            clock: ClockConfig::default(),
-            device_rules: vec![DeviceRule {
-                device_match: DeviceMatch::NodeName {
-                    value: "alsa_output.usb.Focusrite".to_owned(),
-                },
-                display_name: Some("Focusrite".to_owned()),
-                forced_format: Some(SampleFormat::S24LE),
-                forced_rate: Some(96_000),
-            }],
+    fn device_rule() -> DeviceRule {
+        DeviceRule {
+            device_match: DeviceMatch::NodeName {
+                value: "alsa_output.usb.Focusrite".to_owned(),
+            },
             enabled: true,
+            display_name: Some("Focusrite".to_owned()),
+            forced_format: Some(SampleFormat::S24LE),
+            forced_rate: Some(96_000),
+            allowed_rates: vec![48_000, 96_000],
         }
     }
 
     #[test]
     fn validates_default_clock() {
         assert_eq!(validate_clock(&ClockConfig::default()), Ok(()));
+        assert_eq!(ClockConfig::default().validate(), Ok(Vec::new()));
     }
 
     #[test]
@@ -342,16 +348,104 @@ mod tests {
 
     #[test]
     fn warns_for_uncommon_custom_rates() {
-        let mut profile = profile();
-        profile.clock.allowed_rates.push(123_456);
+        let mut clock = ClockConfig::default();
+        clock.allowed_rates.push(123_456);
 
         assert_eq!(
-            profile.validate(),
+            clock.validate(),
             Ok(vec![ValidationWarning::UncommonRate {
                 field: "clock.allowed_rates",
                 rate: 123_456,
             }])
         );
+    }
+
+    #[test]
+    fn maps_sample_formats_to_bit_depth() {
+        assert_eq!(SampleFormat::S16LE.bit_depth(), Some(16));
+        assert_eq!(SampleFormat::S24_3LE.bit_depth(), Some(24));
+        assert_eq!(SampleFormat::S32LE.bit_depth(), Some(32));
+        assert_eq!(SampleFormat::Unknown("DSD".to_owned()).bit_depth(), None);
+    }
+
+    #[test]
+    fn warns_for_uncommon_device_allowed_rate() {
+        let mut rule = device_rule();
+        // 96_000 is the fixture's forced_rate and must stay in the allowed set.
+        rule.allowed_rates = vec![48_000, 96_000, 64_000];
+
+        assert_eq!(
+            rule.validate(),
+            Ok(vec![ValidationWarning::UncommonRate {
+                field: "device_rule.allowed_rates",
+                rate: 64_000,
+            }])
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_device_allowed_rates() {
+        let mut rule = device_rule();
+        rule.allowed_rates = vec![48_000, 48_000];
+
+        assert_eq!(rule.validate(), Err(ValidationError::DuplicateRate(48_000)));
+    }
+
+    #[test]
+    fn rejects_forced_rate_outside_device_allowed_rates() {
+        let mut rule = device_rule();
+        rule.allowed_rates = vec![48_000, 96_000];
+        rule.forced_rate = Some(44_100);
+
+        assert_eq!(
+            rule.validate(),
+            Err(ValidationError::ForcedRateNotAllowed(44_100))
+        );
+    }
+
+    #[test]
+    fn allows_forced_rate_without_device_allowed_rates_override() {
+        let mut rule = device_rule();
+        rule.allowed_rates = Vec::new();
+        rule.forced_rate = Some(44_100);
+
+        assert_eq!(rule.validate(), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn rejects_duplicate_device_rules_in_collection() {
+        let rules = vec![device_rule(), device_rule()];
+
+        assert_eq!(
+            validate_device_rules(&rules),
+            Err(ValidationError::DuplicateDeviceRule(
+                "alsa_output.usb.Focusrite".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn validates_independent_rules_separately() {
+        let rules = vec![
+            DeviceRule::new(DeviceMatch::NodeName {
+                value: "alsa_output.a".to_owned(),
+            }),
+            DeviceRule::new(DeviceMatch::DeviceName {
+                value: "alsa_card.b".to_owned(),
+            }),
+        ];
+
+        assert_eq!(validate_device_rules(&rules), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn new_rule_has_no_overrides_and_is_enabled() {
+        let rule = DeviceRule::new(DeviceMatch::NodeName {
+            value: "alsa_output.usb".to_owned(),
+        });
+
+        assert!(rule.enabled);
+        assert!(!rule.has_overrides());
     }
 
     #[test]
@@ -367,23 +461,21 @@ mod tests {
     }
 
     #[test]
-    fn profile_round_trips_through_toml() {
-        let original = profile();
-        let encoded = toml::to_string(&original).expect("serialize profile");
-        let decoded: Profile = toml::from_str(&encoded).expect("deserialize profile");
+    fn device_rule_round_trips_through_toml() {
+        let original = device_rule();
+        let encoded = toml::to_string(&original).expect("serialize rule");
+        let decoded: DeviceRule = toml::from_str(&encoded).expect("deserialize rule");
 
         assert_eq!(decoded, original);
     }
 
     #[test]
-    fn profile_diff_reports_changed_clock() {
-        let left = profile();
-        let mut right = profile();
-        right.clock.force_rate = Some(44_100);
+    fn device_rule_defaults_enabled_when_field_missing() {
+        let decoded: DeviceRule = toml::from_str(
+            "[device_match]\nkind = \"node_name\"\nvalue = \"alsa_output.legacy\"\n",
+        )
+        .expect("deserialize legacy rule");
 
-        let diff = ProfileDiff::between(&left, &right);
-
-        assert_eq!(diff.entries.len(), 1);
-        assert_eq!(diff.entries[0].field, "clock.force_rate");
+        assert!(decoded.enabled);
     }
 }

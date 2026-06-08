@@ -963,9 +963,9 @@ dependencies = [
 
 [[package]]
 name = "font-types"
-version = "0.11.4"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96c2f9b65fb9a712c30ebec508c56484dd6afa8dd8668d67ee1b62890d321347"
+checksum = "5b38ad915f6dadd993ced50848a8291a543bd41ca62bc10740d5e64e2ab4cfd7"
 dependencies = [
  "bytemuck",
 ]
@@ -2676,7 +2676,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7b634fabf032fab15307ffd272149b622260f55974d9fad689292a5d33df02e5"
 dependencies = [
  "bytemuck",
- "font-types 0.11.4",
+ "font-types 0.11.3",
 ]
 
 [[package]]

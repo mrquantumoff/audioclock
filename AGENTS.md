@@ -13,8 +13,8 @@ CI runs `fmt -> clippy -> test` in that order; clippy uses `-D warnings`.
 
 ## Workspace layout
 
-- `audioclock-core` — domain types, validation, profile diffs (no I/O)
-- `audioclock-config` — profile storage, generated PipeWire/WirePlumber config fragments, backups, systemd service control
+- `audioclock-core` — domain types, validation (no I/O)
+- `audioclock-config` — generated PipeWire/WirePlumber config fragments (the live source of truth for the GUI), backups, systemd service control
 - `audioclock-pipewire` — `AudioBackend` trait, registry models, `MemoryBackend` for tests; live PipeWire connection is behind `real-pipewire` feature
 - `audioclock-gui` — `iced` GUI shell, app state reducer, depends on `real-pipewire`
 
@@ -35,4 +35,4 @@ cargo clippy -p audioclock-pipewire --no-default-features
 
 ## Safety model
 
-The app writes only to app-owned user paths (`~/.config/audioclock/`, `~/.local/state/audioclock/`, and specific `60-audioclock-*.conf` fragments under `pipewire.conf.d` / `wireplumber.conf.d`). Never rewrite arbitrary user PipeWire/WirePlumber config.
+The app writes only to app-owned user paths (`~/.local/state/audioclock/`) and to its own, fixed-name PipeWire/WirePlumber config fragments under `~/.config/pipewire/pipewire.conf.d/` and `~/.config/wireplumber/wireplumber.conf.d/` (the `60-audioclock-clock.conf` and `60-audioclock-alsa.conf` files). The user's own `config.toml`-style user config does not live under `~/.config/audioclock/` — the live PipeWire/WirePlumber fragments are the source of truth for the GUI. Never rewrite arbitrary user PipeWire/WirePlumber config.

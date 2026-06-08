@@ -10,7 +10,7 @@ rust-version.workspace = true
 audioclock-config.workspace = true
 audioclock-core.workspace = true
 audioclock-pipewire = { workspace = true, features = ["real-pipewire"] }
-iced = { version = "0.14", features = ["advanced-shaping", "fira-sans", "tokio"] }
+iced = { version = "0.14", features = ["tokio"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
