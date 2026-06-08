@@ -1,0 +1,75 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-packages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y dpkg-dev rpm
+      - run: cargo build --release -p audioclock-gui
+      - name: Build .deb
+        run: |
+          cargo install cargo-deb --locked
+          cargo deb -p audioclock-gui
+      - name: Build .rpm
+        run: |
+          cargo install cargo-generate-rpm --locked
+          cargo generate-rpm -p audioclock-gui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            target/debian/*.deb
+            target/generate-rpm/*.rpm
+
+  build-arch:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          pacman-key --init
+          pacman-key --populate archlinux
+          pacman -Syu --noconfirm rust sudo
+      - run: |
+          useradd -m -G wheel builder
+          echo "builder ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
+          chown -R builder:builder .
+      - name: Build Arch package
+        run: |
+          VERSION=${GITHUB_REF_NAME#v}
+          tar czf "audioclock-${VERSION}.tar.gz" --exclude='.git' --exclude='target' .
+          sed "s/VERSION/${VERSION}/g" packaging/PKGBUILD > PKGBUILD
+          sudo -u builder makepkg -s --noconfirm
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-package
+          path: |
+            *.pkg.tar.zst
+            PKGBUILD
+
+  release:
+    needs: [build-linux-packages, build-arch]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: false
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/linux-packages/*.deb
+            artifacts/linux-packages/*.rpm
+            artifacts/arch-package/*.pkg.tar.zst
+            artifacts/arch-package/PKGBUILD

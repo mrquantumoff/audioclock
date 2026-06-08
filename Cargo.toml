@@ -8,10 +8,12 @@ members = [
 resolver = "3"
 
 [workspace.package]
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.96"
 license = "MIT"
 repository = "https://git.mrquantumoff.dev/qnt/audioclock"
+description = "Inspect and manage PipeWire audio clock and format settings"
 
 [workspace.dependencies]
 audioclock-core = { path = "crates/audioclock-core" }
