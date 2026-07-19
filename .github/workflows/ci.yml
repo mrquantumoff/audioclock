@@ -2,14 +2,57 @@ name: CI
 
 on:
   push:
+    branches: [master, rewrite]
   pull_request:
 
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
 jobs:
-  rust:
+  # Core logic and the mock-backend GUI build need no PipeWire headers, so this
+  # job runs the full lint/test suite quickly on a stock runner.
+  check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo fmt --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Formatting
+        run: cargo fmt --check
+
+      - name: Clippy (core + mock GUI)
+        run: |
+          cargo clippy -p audioclock-core --all-targets
+          cargo clippy -p audioclock-gui --no-default-features --all-targets
+
+      - name: Tests
+        run: cargo test --workspace
+
+      - name: Build mock GUI
+        run: cargo build -p audioclock-gui --no-default-features
+
+  # The default build links against PipeWire, so this job installs its headers
+  # and lints/builds the real backend.
+  pipewire:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install PipeWire development headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libclang-dev
+
+      - name: Clippy (real PipeWire backend)
+        run: cargo clippy -p audioclock-gui --all-targets
+
+      - name: Build
+        run: cargo build -p audioclock-gui

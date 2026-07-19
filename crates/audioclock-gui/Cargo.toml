@@ -1,45 +1,33 @@
 [package]
 name = "audioclock-gui"
 version.workspace = true
-description.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-rust-version.workspace = true
+description = "iced desktop UI for Audioclock"
+default-run = "audioclock-gui"
+
+[[bin]]
+name = "audioclock-gui"
+path = "src/main.rs"
+
+[features]
+default = ["real-pipewire"]
+# When disabled, the app runs against an in-process mock backend so it builds
+# and launches on machines without PipeWire (e.g. CI). PipeWire re-exports the
+# SPA bindings as `pipewire::spa`, so no direct libspa dependency is needed.
+real-pipewire = ["dep:pipewire"]
 
 [dependencies]
-audioclock-config.workspace = true
-audioclock-core.workspace = true
-audioclock-pipewire = { workspace = true, features = ["real-pipewire"] }
+audioclock-core = { workspace = true }
 iced = { version = "0.14", features = ["tokio"] }
-tracing.workspace = true
-tracing-subscriber.workspace = true
-
-[dev-dependencies]
-pretty_assertions = "1"
-tempfile.workspace = true
-
-[package.metadata.deb]
-name = "audioclock"
-maintainer = "MrQuantumOff"
-copyright = "2025, MrQuantumOff"
-extended-description = "Audioclock is a native Linux utility for user-level PipeWire and WirePlumber audio clock, rate, and sample format configuration."
-depends = "$auto, pipewire, wireplumber"
-section = "sound"
-priority = "optional"
-assets = [
-    ["../../target/release/audioclock-gui", "usr/bin/audioclock-gui", "755"],
-    ["../../packaging/dev.mrquantumoff.audioclock.desktop", "usr/share/applications/dev.mrquantumoff.audioclock.desktop", "644"],
-    ["../../packaging/dev.mrquantumoff.audioclock.metainfo.xml", "usr/share/metainfo/dev.mrquantumoff.audioclock.metainfo.xml", "644"],
-]
-
-[package.metadata.generate-rpm]
-name = "audioclock"
-assets = [
-    { source = "../../target/release/audioclock-gui", dest = "/usr/bin/audioclock-gui", mode = "755" },
-    { source = "../../packaging/dev.mrquantumoff.audioclock.desktop", dest = "/usr/share/applications/dev.mrquantumoff.audioclock.desktop", mode = "644", doc = false },
-    { source = "../../packaging/dev.mrquantumoff.audioclock.metainfo.xml", dest = "/usr/share/metainfo/dev.mrquantumoff.audioclock.metainfo.xml", mode = "644", doc = false },
-]
+serde = { workspace = true }
+directories = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+pipewire = { workspace = true, optional = true }
 
 [lints]
 workspace = true

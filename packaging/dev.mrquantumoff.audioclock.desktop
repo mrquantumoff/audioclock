@@ -1,9 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=Audioclock
-Comment=Inspect and manage PipeWire audio clock and format settings
+GenericName=Audio Quality Manager
+Comment=Manage PipeWire and WirePlumber audio clock and format settings
 Exec=audioclock-gui
 Icon=dev.mrquantumoff.audioclock
 Terminal=false
 Categories=AudioVideo;Audio;Settings;
-Keywords=PipeWire;WirePlumber;ALSA;Audio;Clock;
+Keywords=pipewire;wireplumber;audio;sample rate;bit depth;resampler;clock;
+StartupNotify=true

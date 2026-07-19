@@ -1,16 +1,47 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
   <id>dev.mrquantumoff.audioclock</id>
-  <name>Audioclock</name>
-  <summary>Inspect and manage PipeWire audio clock and format settings</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
+  <name>Audioclock</name>
+  <summary>Manage PipeWire and WirePlumber audio clock and format settings</summary>
+
   <description>
     <p>
-      Audioclock is a native Linux utility for user-level PipeWire and WirePlumber audio clock,
-      rate, and sample format configuration.
+      Audioclock is a native desktop app for inspecting and managing PipeWire
+      and WirePlumber audio-quality settings: the graph sample rate and buffer
+      size, per-device bit depth and rate rules, and the stream resampler
+      quality.
+    </p>
+    <p>
+      Graph-clock changes can be applied instantly to the running graph, or
+      saved to drop-in config fragments that persist across reboots. Audioclock
+      only writes files it owns, backs up anything it replaces, and reports
+      conflicting foreign configuration instead of editing it.
     </p>
   </description>
+
   <launchable type="desktop-id">dev.mrquantumoff.audioclock.desktop</launchable>
+
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Settings</category>
+  </categories>
+
+  <url type="homepage">https://git.mrquantumoff.dev/qnt/audioclock</url>
+  <developer id="dev.mrquantumoff">
+    <name>MrQuantumOFF</name>
+  </developer>
+
   <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.1.0" date="2026-07-19">
+      <description>
+        <p>Initial release: live and persistent graph clock, per-device rules,
+        resampler quality, and diagnostics.</p>
+      </description>
+    </release>
+  </releases>
 </component>
