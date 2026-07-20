@@ -151,12 +151,27 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.setup.outputs.tag }}
-      # Point both PKGBUILDs at the repo that cut this release and the new
-      # version. The AUR action regenerates the checksums (updpkgsums) and the
+      # Point both PKGBUILDs at the repo that cut this release and set pkgver
+      # from the workspace version in Cargo.toml (the single source of truth).
+      # Both PKGBUILDs build their download URLs from `v${pkgver}` — the source
+      # tarball and the released .deb, which cargo-deb names from this same
+      # version — so the pushed tag must equal it; the guard fails loudly if
+      # they diverge rather than publishing an AUR package that can't fetch its
+      # source. The AUR action regenerates the checksums (updpkgsums) and the
       # .SRCINFO before pushing.
       - name: Render PKGBUILDs
         run: |
-          v='${{ needs.setup.outputs.version }}'
+          v=$(awk -F'"' '/^\[workspace\.package\]/{f=1} f && /^version[[:space:]]*=/{print $2; exit}' Cargo.toml)
+          if [ -z "$v" ]; then
+            echo "::error::could not read version from [workspace.package] in Cargo.toml"
+            exit 1
+          fi
+          tag_v='${{ needs.setup.outputs.version }}'
+          if [ "$v" != "$tag_v" ]; then
+            echo "::error::workspace version ($v) != release tag ($tag_v); bump Cargo.toml or tag so they agree, otherwise the AUR download URLs won't resolve"
+            exit 1
+          fi
+          echo "pkgver=$v"
           for d in audioclock audioclock-bin; do
             f="packaging/aur/$d/PKGBUILD"
             sed -i "s|^_ghrepo=.*|_ghrepo=\"${{ github.repository }}\"|" "$f"
