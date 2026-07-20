@@ -32,7 +32,12 @@ jobs:
 
   deb:
     needs: setup
-    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, arch: amd64 }
+          - { runner: ubuntu-22.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,21 +51,27 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libpipewire-0.3-dev libclang-dev libxkbcommon-dev libwayland-dev
-      # cargo-deb builds the release binary, strips it, and fills `$auto` deps
-      # from the Debian shared libraries linked on this runner.
+      # Native build on a native runner — cargo-deb builds and strips the
+      # binary and fills `$auto` deps from this runner's Debian libraries.
       - name: Build .deb
         run: cargo deb -p audioclock-gui
       - uses: actions/upload-artifact@v4
         with:
-          name: deb
+          name: deb-${{ matrix.arch }}
           path: target/debian/*.deb
           if-no-files-found: error
 
   rpm:
     needs: setup
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-latest, arch: x86_64 }
+          - { runner: ubuntu-22.04-arm, arch: aarch64 }
+    runs-on: ${{ matrix.runner }}
     # Build inside Fedora so cargo-generate-rpm's auto-detected Requires (glibc
-    # versions, sonames) match a real RPM distro rather than Ubuntu.
+    # versions, sonames) match a real RPM distro rather than Ubuntu. The image
+    # is multi-arch, so each runner pulls its native Fedora and builds natively.
     container: fedora:41
     steps:
       - name: Install build dependencies
@@ -78,13 +89,18 @@ jobs:
         run: cargo generate-rpm -p crates/audioclock-gui
       - uses: actions/upload-artifact@v4
         with:
-          name: rpm
+          name: rpm-${{ matrix.arch }}
           path: target/generate-rpm/*.rpm
           if-no-files-found: error
 
   appimage:
     needs: setup
-    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, arch: x86_64 }
+          - { runner: ubuntu-22.04-arm, arch: aarch64 }
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -98,10 +114,11 @@ jobs:
       - name: Build AppImage
         env:
           VERSION: ${{ needs.setup.outputs.version }}
+          ARCH: ${{ matrix.arch }}
         run: packaging/appimage/build-appimage.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: appimage
+          name: appimage-${{ matrix.arch }}
           path: '*.AppImage'
           if-no-files-found: error
 

@@ -17,7 +17,9 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
 
-ARCH="${ARCH:-x86_64}"
+# ARCH selects the linuxdeploy binaries below and is read by appimagetool to
+# embed the matching AppImage runtime, so it must be exported.
+export ARCH="${ARCH:-x86_64}"
 if [[ -z "${VERSION:-}" ]]; then
     VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
 fi

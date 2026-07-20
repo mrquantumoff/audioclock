@@ -48,9 +48,13 @@ jobs:
         run: cargo build -p audioclock-gui --no-default-features
 
   # The default build links against PipeWire, so this job installs its headers
-  # (plus libcosmic's) and lints/builds the real backend.
+  # (plus libcosmic's) and lints/builds the real backend — natively on both
+  # x86_64 and aarch64, the two architectures the release pipeline ships.
   pipewire:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
