@@ -20,6 +20,6 @@ fn main() -> cosmic::iced::Result {
         )
         .init();
 
-    let settings = cosmic::app::Settings::default().size(Size::new(920.0, 720.0));
+    let settings = cosmic::app::Settings::default().size(Size::new(1100.0, 720.0));
     cosmic::app::run::<App>(settings, ())
 }
