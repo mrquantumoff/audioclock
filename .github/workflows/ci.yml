@@ -51,9 +51,11 @@ jobs:
   # (plus libcosmic's) and lints/builds the real backend — natively on both
   # x86_64 and aarch64, the two architectures the release pipeline ships.
   pipewire:
+    # 24.04 (not 22.04): the pipewire/libspa crates need a newer PipeWire than
+    # Ubuntu 22.04 ships (0.3.48), which lacks SPA symbols the bindings expect.
     strategy:
       matrix:
-        runner: [ubuntu-latest, ubuntu-22.04-arm]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
