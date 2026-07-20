@@ -38,3 +38,55 @@ pipewire = { workspace = true, optional = true }
 
 [lints]
 workspace = true
+
+# ---------------------------------------------------------------------------
+# Native package metadata. `name` is overridden to `audioclock` (not the crate
+# name `audioclock-gui`) so the deb/rpm/AUR packages share one product name.
+# Asset source paths are resolved differently by the two tools: cargo-deb reads
+# them relative to THIS crate directory (hence `../../`), while
+# cargo-generate-rpm reads them relative to the workspace root it is invoked
+# from (hence no prefix). See packaging/README.md.
+# ---------------------------------------------------------------------------
+
+[package.metadata.deb]
+name = "audioclock"
+maintainer = "MrQuantumOFF <demiryerli@gmail.com>"
+copyright = "2026, MrQuantumOFF <demiryerli@gmail.com>"
+license-file = ["../../LICENSE", "0"]
+section = "sound"
+priority = "optional"
+# `$auto` pulls in the linked shared-library packages (libc, libpipewire,
+# libxkbcommon, wayland, ...) via dpkg-shlibdeps. `pipewire` (the daemon) and
+# `wireplumber` are runtime services the app drives but does not link, so they
+# are named explicitly.
+depends = "$auto, pipewire, wireplumber"
+extended-description = """\
+Audioclock is a native Linux desktop app for inspecting and managing PipeWire \
+and WirePlumber audio-quality settings: the graph sample rate and buffer size, \
+per-device bit depth and rate rules, and the stream resampler quality. \
+Changes apply live to the running graph or persist across reboots as drop-in \
+config fragments."""
+assets = [
+    ["target/release/audioclock-gui", "usr/bin/", "755"],
+    ["../../packaging/dev.mrquantumoff.audioclock.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/dev.mrquantumoff.audioclock.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["../../packaging/dev.mrquantumoff.audioclock.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["../../README.md", "usr/share/doc/audioclock/README.md", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "audioclock"
+summary = "Inspect and manage PipeWire and WirePlumber audio clock and format settings"
+# Fedora/openSUSE package names for the runtime services the app drives.
+assets = [
+    { source = "target/release/audioclock-gui", dest = "/usr/bin/audioclock-gui", mode = "755" },
+    { source = "packaging/dev.mrquantumoff.audioclock.desktop", dest = "/usr/share/applications/dev.mrquantumoff.audioclock.desktop", mode = "644" },
+    { source = "packaging/dev.mrquantumoff.audioclock.metainfo.xml", dest = "/usr/share/metainfo/dev.mrquantumoff.audioclock.metainfo.xml", mode = "644" },
+    { source = "packaging/dev.mrquantumoff.audioclock.svg", dest = "/usr/share/icons/hicolor/scalable/apps/dev.mrquantumoff.audioclock.svg", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/audioclock/LICENSE", mode = "644", doc = true },
+    { source = "README.md", dest = "/usr/share/doc/audioclock/README.md", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+pipewire = "*"
+wireplumber = "*"

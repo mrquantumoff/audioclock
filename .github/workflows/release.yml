@@ -1,0 +1,162 @@
+name: Release
+
+# Cut a release by pushing a version tag (e.g. `git tag v0.2.0 && git push --tags`).
+# Builds the .deb, .rpm, and AppImage, attaches them to the GitHub release, then
+# publishes both AUR packages: `audioclock` (builds from source) and
+# `audioclock-bin` (repackages the released .deb).
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to (re)build, e.g. v0.2.0'
+        required: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Resolve the version once so every job agrees on it.
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        run: |
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >>"$GITHUB_OUTPUT"
+
+  deb:
+    needs: setup
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.setup.outputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libclang-dev libxkbcommon-dev libwayland-dev
+      # cargo-deb builds the release binary, strips it, and fills `$auto` deps
+      # from the Debian shared libraries linked on this runner.
+      - name: Build .deb
+        run: cargo deb -p audioclock-gui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: target/debian/*.deb
+          if-no-files-found: error
+
+  rpm:
+    needs: setup
+    runs-on: ubuntu-latest
+    # Build inside Fedora so cargo-generate-rpm's auto-detected Requires (glibc
+    # versions, sonames) match a real RPM distro rather than Ubuntu.
+    container: fedora:41
+    steps:
+      - name: Install build dependencies
+        run: dnf -y install gcc clang pipewire-devel libxkbcommon-devel wayland-devel pkgconf-pkg-config git rpm-build
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.setup.outputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-generate-rpm
+        run: cargo install cargo-generate-rpm --locked
+      - name: Build binary
+        run: cargo build --release --locked -p audioclock-gui
+      - name: Build .rpm
+        run: cargo generate-rpm -p crates/audioclock-gui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpm
+          path: target/generate-rpm/*.rpm
+          if-no-files-found: error
+
+  appimage:
+    needs: setup
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.setup.outputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libclang-dev libxkbcommon-dev libwayland-dev
+      - name: Build AppImage
+        env:
+          VERSION: ${{ needs.setup.outputs.version }}
+        run: packaging/appimage/build-appimage.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: '*.AppImage'
+          if-no-files-found: error
+
+  release:
+    needs: [setup, deb, rpm, appimage]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.setup.outputs.tag }}
+          files: dist/**/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+
+  aur:
+    needs: [setup, release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.setup.outputs.tag }}
+      # Point both PKGBUILDs at the repo that cut this release and the new
+      # version. The AUR action regenerates the checksums (updpkgsums) and the
+      # .SRCINFO before pushing.
+      - name: Render PKGBUILDs
+        run: |
+          v='${{ needs.setup.outputs.version }}'
+          for d in audioclock audioclock-bin; do
+            f="packaging/aur/$d/PKGBUILD"
+            sed -i "s|^_ghrepo=.*|_ghrepo=\"${{ github.repository }}\"|" "$f"
+            sed -i "s|^pkgver=.*|pkgver=$v|" "$f"
+          done
+      - name: Publish audioclock (source)
+        uses: KSXGitHub/github-actions-deploy-aur@v2.7.2
+        with:
+          pkgname: audioclock
+          pkgbuild: packaging/aur/audioclock/PKGBUILD
+          commit_username: MrQuantumOFF
+          commit_email: demiryerli@gmail.com
+          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          commit_message: 'Update to ${{ needs.setup.outputs.version }}'
+          updpkgsums: true
+      - name: Publish audioclock-bin (from .deb)
+        uses: KSXGitHub/github-actions-deploy-aur@v2.7.2
+        with:
+          pkgname: audioclock-bin
+          pkgbuild: packaging/aur/audioclock-bin/PKGBUILD
+          commit_username: MrQuantumOFF
+          commit_email: demiryerli@gmail.com
+          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          commit_message: 'Update to ${{ needs.setup.outputs.version }}'
+          updpkgsums: true

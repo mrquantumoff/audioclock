@@ -1,0 +1,19 @@
+pkgbase = audioclock-bin
+	pkgdesc = Inspect and manage PipeWire and WirePlumber audio clock and format settings (prebuilt)
+	pkgver = 0.1.0
+	pkgrel = 1
+	url = https://github.com/mrquantumoff/audioclock
+	arch = x86_64
+	license = MIT
+	depends = pipewire
+	depends = wireplumber
+	depends = libxkbcommon
+	depends = wayland
+	depends = vulkan-icd-loader
+	depends = libglvnd
+	provides = audioclock
+	conflicts = audioclock
+	source = audioclock_0.1.0-1_amd64.deb::https://github.com/mrquantumoff/audioclock/releases/download/v0.1.0/audioclock_0.1.0-1_amd64.deb
+	sha256sums = SKIP
+
+pkgname = audioclock-bin

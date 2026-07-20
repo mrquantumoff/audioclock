@@ -1,0 +1,38 @@
+# Maintainer: MrQuantumOFF <demiryerli@gmail.com>
+
+# GitHub slug the release .deb is downloaded from. The release pipeline rewrites
+# this line to ${{ github.repository }} at publish time.
+_ghrepo="mrquantumoff/audioclock"
+
+pkgname=audioclock-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Inspect and manage PipeWire and WirePlumber audio clock and format settings (prebuilt)"
+arch=('x86_64')
+url="https://github.com/${_ghrepo}"
+license=('MIT')
+# The prebuilt binary hard-links libpipewire/libxkbcommon and dlopens the
+# Wayland/GL/Vulkan client libraries at runtime; list both sets.
+depends=('pipewire' 'wireplumber' 'libxkbcommon' 'wayland' 'vulkan-icd-loader' 'libglvnd')
+provides=('audioclock')
+conflicts=('audioclock')
+# Repackages the Debian build. It is compiled on an older glibc than Arch ships,
+# so it runs here via forward compatibility; no rebuild happens.
+source=("audioclock_${pkgver}-1_amd64.deb::https://github.com/${_ghrepo}/releases/download/v${pkgver}/audioclock_${pkgver}-1_amd64.deb")
+sha256sums=('SKIP')
+
+package() {
+    cd "$srcdir"
+    # A .deb is an `ar` archive; libarchive's bsdtar reads it and unpacks the
+    # inner data member (data.tar.{zst,xz}) straight into the package root.
+    bsdtar -xf "audioclock_${pkgver}-1_amd64.deb"
+    bsdtar -xpf data.tar.* -C "$pkgdir/"
+
+    # cargo-deb ships the license as a Debian copyright file; move it to the
+    # Arch-conventional location.
+    if [[ -f "$pkgdir/usr/share/doc/audioclock/copyright" ]]; then
+        install -Dm644 "$pkgdir/usr/share/doc/audioclock/copyright" \
+            "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+        rm -f "$pkgdir/usr/share/doc/audioclock/copyright"
+    fi
+}
