@@ -168,7 +168,7 @@ jobs:
           pkgname: audioclock
           pkgbuild: packaging/aur/audioclock/PKGBUILD
           commit_username: MrQuantumOFF
-          commit_email: demiryerli@gmail.com
+          commit_email: me@mrquantumoff.dev
           ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
           commit_message: 'Update to ${{ needs.setup.outputs.version }}'
           updpkgsums: true
@@ -178,7 +178,7 @@ jobs:
           pkgname: audioclock-bin
           pkgbuild: packaging/aur/audioclock-bin/PKGBUILD
           commit_username: MrQuantumOFF
-          commit_email: demiryerli@gmail.com
+          commit_email: me@mrquantumoff.dev
           ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
           commit_message: 'Update to ${{ needs.setup.outputs.version }}'
           updpkgsums: true

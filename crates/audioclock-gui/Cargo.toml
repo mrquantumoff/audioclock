@@ -26,8 +26,11 @@ audioclock-core = { workspace = true }
 # vendors its own iced fork, so no direct upstream `iced` dependency is needed;
 # `cosmic::iced` re-exports it. Pinned to a known-good revision. `wgpu` on top of
 # the defaults selects the GPU renderer COSMIC uses.
-cosmic = { package = "libcosmic", git = "https://github.com/pop-os/libcosmic", rev = "6359a94", features = [
+cosmic = { package = "libcosmic", git = "https://github.com/pop-os/libcosmic", features = [
     "wgpu",
+    "wayland",
+    "a11y",
+    "xdg-portal"
 ] }
 serde = { workspace = true }
 directories = { workspace = true }
@@ -36,8 +39,6 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 pipewire = { workspace = true, optional = true }
 
-[lints]
-workspace = true
 
 # ---------------------------------------------------------------------------
 # Native package metadata. `name` is overridden to `audioclock` (not the crate
@@ -50,8 +51,8 @@ workspace = true
 
 [package.metadata.deb]
 name = "audioclock"
-maintainer = "MrQuantumOFF <demiryerli@gmail.com>"
-copyright = "2026, MrQuantumOFF <demiryerli@gmail.com>"
+maintainer = "MrQuantumOFF <me@mrquantumoff.dev>"
+copyright = "2026, MrQuantumOFF <me@mrquantumoff.dev>"
 license-file = ["../../LICENSE", "0"]
 section = "sound"
 priority = "optional"

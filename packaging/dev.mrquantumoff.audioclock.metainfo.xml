@@ -22,7 +22,9 @@
   </description>
 
   <launchable type="desktop-id">dev.mrquantumoff.audioclock.desktop</launchable>
-
+  <provides>
+    <id>com.system76.CosmicApplication</id>
+  </provides>
   <categories>
     <category>AudioVideo</category>
     <category>Audio</category>
