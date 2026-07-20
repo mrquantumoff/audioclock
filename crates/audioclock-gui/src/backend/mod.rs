@@ -149,4 +149,4 @@ impl fmt::Debug for CommandSender {
 
 /// The events channel the backend pushes [`BackendEvent`]s into. This is iced's
 /// futures mpsc so the GUI subscription can await it directly.
-pub type EventSender = iced::futures::channel::mpsc::UnboundedSender<BackendEvent>;
+pub type EventSender = cosmic::iced::futures::channel::mpsc::UnboundedSender<BackendEvent>;

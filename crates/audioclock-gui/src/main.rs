@@ -1,4 +1,8 @@
 //! Audioclock: a desktop UI for managing PipeWire/WirePlumber audio quality.
+//!
+//! Built on libcosmic so it looks and behaves natively inside the COSMIC
+//! desktop: it follows the system light/dark theme and accent colour, uses the
+//! COSMIC header bar, and presents its pages through the COSMIC nav-bar sidebar.
 
 mod app;
 mod backend;
@@ -6,8 +10,9 @@ mod system;
 mod view;
 
 use app::App;
+use cosmic::iced::Size;
 
-fn main() -> iced::Result {
+fn main() -> cosmic::iced::Result {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -15,9 +20,6 @@ fn main() -> iced::Result {
         )
         .init();
 
-    iced::application(App::new, App::update, App::view)
-        .title(App::title)
-        .theme(App::theme)
-        .subscription(App::subscription)
-        .run()
+    let settings = cosmic::app::Settings::default().size(Size::new(920.0, 720.0));
+    cosmic::app::run::<App>(settings, ())
 }

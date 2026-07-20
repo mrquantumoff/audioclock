@@ -1,20 +1,20 @@
 //! The Resampler tab: a single `resample.quality` slider (0–14).
 
-use super::section;
+use super::{section, space};
 use crate::app::{App, Message};
 use audioclock_core::model::ResampleSettings;
-use iced::widget::{column, row, slider, text};
-use iced::{Element, Length};
+use cosmic::prelude::*;
+use cosmic::widget;
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let quality = app.edited.resample.quality;
 
-    let slider = slider(
+    let slider = widget::slider(
         0..=ResampleSettings::MAX_QUALITY,
         quality,
         Message::ResampleQualityChanged,
     )
-    .width(Length::Fixed(320.0));
+    .width(cosmic::iced::Length::Fixed(320.0));
 
     let description = match quality {
         0..=2 => "Lowest quality, least CPU. Audible artefacts on resampling.",
@@ -23,21 +23,22 @@ pub fn view(app: &App) -> Element<'_, Message> {
         _ => "Maximum quality. Transparent resampling, highest CPU cost.",
     };
 
-    let body = column![
-        row![
-            slider,
-            text(format!("{quality} / {}", ResampleSettings::MAX_QUALITY))
-        ]
-        .spacing(16)
-        .align_y(iced::Alignment::Center),
-        text(description).size(14),
-        text(
+    let body = widget::column::with_children(vec![
+        widget::row::with_children(vec![
+            slider.into(),
+            widget::text::body(format!("{quality} / {}", ResampleSettings::MAX_QUALITY)).into(),
+        ])
+        .spacing(space().space_s)
+        .align_y(cosmic::iced::Alignment::Center)
+        .into(),
+        widget::text::body(description).into(),
+        widget::text::caption(
             "Applies to stream resampling for clients and the PulseAudio bridge. \
-             Save to disk and restart services to apply."
+             Save to disk and restart services to apply.",
         )
-        .size(13),
-    ]
-    .spacing(12);
+        .into(),
+    ])
+    .spacing(space().space_s);
 
     section("Resampler quality", body)
 }

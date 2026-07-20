@@ -1,8 +1,13 @@
-//! The iced application: state, messages, update logic, and the subscription
-//! that bridges the PipeWire backend into iced's async runtime.
+//! The libcosmic application: state, messages, update logic, and the
+//! subscription that bridges the PipeWire backend into iced's async runtime.
 //!
 //! The view rendering lives in [`crate::view`]; this module owns everything
 //! that mutates state or talks to the outside world.
+//!
+//! We implement [`cosmic::Application`] rather than driving iced directly so the
+//! app is a first-class COSMIC citizen: the header bar, the nav-bar sidebar, and
+//! the light/dark theme plus accent colour are all provided and themed by
+//! libcosmic, matching the rest of the desktop.
 
 use crate::backend::{self, BackendEvent, Command, CommandSender, Snapshot};
 use crate::system::{self, AlsaState, PersistOutcome};
@@ -11,12 +16,19 @@ use audioclock_core::model::{
 };
 use audioclock_core::validate::{ValidationError, ValidationWarning, validate_app_state};
 use audioclock_core::{conflict::Conflict, store};
-use iced::futures::{SinkExt, StreamExt};
-use iced::time::{self, Duration};
-use iced::{Element, Subscription, Task};
+use cosmic::iced::futures::{SinkExt, StreamExt};
+use cosmic::iced::time::{self, Duration};
+use cosmic::iced::{self, Subscription};
+use cosmic::prelude::*;
+use cosmic::widget::{icon, nav_bar};
+use cosmic::{Core, executor};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
+
+/// libcosmic wraps our [`Message`] as `cosmic::Action<Message>` at the runtime
+/// boundary; this alias keeps the `update`/`init` return types readable.
+type Task<T> = cosmic::app::Task<T>;
 
 /// The five top-level views, in sidebar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +56,17 @@ impl Tab {
             Tab::Devices => "Devices",
             Tab::Resample => "Resampler",
             Tab::Diagnostics => "Diagnostics",
+        }
+    }
+
+    /// A freedesktop symbolic icon name for the nav-bar entry.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Tab::Status => "emblem-synchronizing-symbolic",
+            Tab::Clock => "preferences-system-time-symbolic",
+            Tab::Devices => "audio-speakers-symbolic",
+            Tab::Resample => "media-playlist-shuffle-symbolic",
+            Tab::Diagnostics => "utilities-system-monitor-symbolic",
         }
     }
 }
@@ -119,8 +142,6 @@ pub fn fmt_rate(rate: u32) -> String {
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    Navigate(Tab),
-
     // Backend lifecycle / live data.
     BackendReady(CommandSender),
     Backend(BackendEvent),
@@ -160,9 +181,6 @@ pub enum Message {
     // Diagnostics.
     RefreshDiagnostics,
     DiagnosticsLoaded(Vec<Conflict>, Vec<PathBuf>),
-
-    /// The window is closing; stop the backend thread, then exit.
-    WindowCloseRequested(iced::window::Id),
 }
 
 /// A short, user-facing status line shown in the header, with a severity so the
@@ -203,6 +221,11 @@ impl StatusLine {
 
 /// The whole application state.
 pub struct App {
+    /// libcosmic's shared application state (theme, window, header bar…).
+    core: Core,
+    /// The nav-bar sidebar model; each entry carries its [`Tab`] as data.
+    nav: nav_bar::Model,
+    /// The active tab, mirrored from the nav model for the view functions.
     pub tab: Tab,
     /// The configuration being edited in the UI.
     pub edited: AppState,
@@ -221,12 +244,38 @@ pub struct App {
     pub add_device_pick: Option<String>,
 }
 
-impl App {
-    /// Boot the app: load persisted config (or defaults) and kick off the first
-    /// diagnostics scan.
-    pub fn new() -> (App, Task<Message>) {
+impl cosmic::Application for App {
+    type Executor = executor::Default;
+    type Flags = ();
+    type Message = Message;
+
+    const APP_ID: &'static str = "dev.mrquantumoff.Audioclock";
+
+    fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    /// Boot the app: load persisted config (or defaults), build the sidebar, and
+    /// kick off the first diagnostics scan.
+    fn init(core: Core, _flags: ()) -> (Self, Task<Message>) {
         let saved = store::load().unwrap_or_default();
+
+        let mut nav = nav_bar::Model::default();
+        for tab in Tab::ALL {
+            nav.insert()
+                .text(tab.label())
+                .icon(icon::from_name(tab.icon()))
+                .data(tab);
+        }
+        nav.activate_position(0);
+
         let app = App {
+            core,
+            nav,
             tab: Tab::Status,
             edited: saved.clone(),
             saved,
@@ -241,51 +290,51 @@ impl App {
         (app, diagnostics_task())
     }
 
-    pub fn title(&self) -> String {
-        let dirty = if self.is_dirty() { " • unsaved" } else { "" };
-        format!("Audioclock{dirty}")
+    /// Hand the nav-bar sidebar to libcosmic so it renders and manages it.
+    fn nav_model(&self) -> Option<&nav_bar::Model> {
+        Some(&self.nav)
     }
 
-    #[allow(clippy::unused_self)] // signature is fixed by iced's `.theme(fn)`
-    pub fn theme(&self) -> iced::Theme {
-        iced::Theme::Dark
+    /// A sidebar entry was clicked: activate it and switch tabs.
+    fn on_nav_select(&mut self, id: nav_bar::Id) -> Task<Message> {
+        self.nav.activate(id);
+        if let Some(&tab) = self.nav.active_data::<Tab>() {
+            self.tab = tab;
+            if tab == Tab::Diagnostics {
+                return diagnostics_task();
+            }
+        }
+        Task::none()
     }
 
-    /// Whether the edited config differs from what is on disk.
-    pub fn is_dirty(&self) -> bool {
-        self.edited != self.saved
+    /// The global Save / Revert actions, placed at the end of the header bar.
+    fn header_end(&self) -> Vec<Element<'_, Message>> {
+        crate::view::header_end(self)
     }
 
-    /// Current validation warnings (empty when the config is also invalid).
-    pub fn warnings(&self) -> Vec<ValidationWarning> {
-        validate_app_state(&self.edited).unwrap_or_default()
+    /// The persistent status line, shown across the bottom of the window.
+    fn footer(&self) -> Option<Element<'_, Message>> {
+        Some(crate::view::footer(self))
     }
 
-    /// Current validation error, if the edited config is invalid.
-    pub fn validation_error(&self) -> Option<ValidationError> {
-        validate_app_state(&self.edited).err()
+    /// Stop the backend thread cleanly as the window closes.
+    fn on_app_exit(&mut self) -> Option<Message> {
+        if let Some(backend) = &self.backend {
+            backend.send(Command::Terminate);
+        }
+        None
     }
 
-    #[allow(clippy::unused_self)] // signature is fixed by iced's `.subscription(fn)`
-    pub fn subscription(&self) -> Subscription<Message> {
+    fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             Subscription::run(backend_worker),
             time::every(Duration::from_secs(3)).map(|_| Message::Tick),
-            iced::window::close_requests().map(Message::WindowCloseRequested),
         ])
     }
 
     #[allow(clippy::too_many_lines)] // one arm per message is clearer flat
-    pub fn update(&mut self, message: Message) -> Task<Message> {
+    fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Navigate(tab) => {
-                self.tab = tab;
-                if tab == Tab::Diagnostics {
-                    return diagnostics_task();
-                }
-                Task::none()
-            }
-
             Message::BackendReady(sender) => {
                 self.backend = Some(sender.clone());
                 sender.send(Command::Refresh);
@@ -434,10 +483,9 @@ impl App {
             }
             Message::RestartServices => {
                 self.status = StatusLine::info("Restarting audio services…");
-                Task::perform(
-                    async { system::restart_services().map_err(|e| e.to_string()) },
-                    Message::Restarted,
-                )
+                cosmic::task::future(async {
+                    Message::Restarted(system::restart_services().map_err(|e| e.to_string()))
+                })
             }
             Message::Restarted(Ok(())) => {
                 self.status = StatusLine::success("Audio services restarted.");
@@ -459,18 +507,28 @@ impl App {
                 self.backups = backups;
                 Task::none()
             }
-
-            Message::WindowCloseRequested(id) => {
-                if let Some(backend) = &self.backend {
-                    backend.send(Command::Terminate);
-                }
-                iced::window::close(id)
-            }
         }
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
-        crate::view::root(self)
+    fn view(&self) -> Element<'_, Message> {
+        crate::view::content(self)
+    }
+}
+
+impl App {
+    /// Whether the edited config differs from what is on disk.
+    pub fn is_dirty(&self) -> bool {
+        self.edited != self.saved
+    }
+
+    /// Current validation warnings (empty when the config is also invalid).
+    pub fn warnings(&self) -> Vec<ValidationWarning> {
+        validate_app_state(&self.edited).unwrap_or_default()
+    }
+
+    /// Current validation error, if the edited config is invalid.
+    pub fn validation_error(&self) -> Option<ValidationError> {
+        validate_app_state(&self.edited).err()
     }
 
     /// Push the edited graph clock onto the live `settings` metadata.
@@ -520,10 +578,9 @@ impl App {
             return Task::none();
         }
         let state = self.edited.clone();
-        Task::perform(
-            async move { system::apply_persistent(&state).map_err(|e| e.to_string()) },
-            Message::Persisted,
-        )
+        cosmic::task::future(async move {
+            Message::Persisted(system::apply_persistent(&state).map_err(|e| e.to_string()))
+        })
     }
 }
 
@@ -593,26 +650,22 @@ fn describe_persist(outcome: &PersistOutcome) -> String {
 }
 
 fn diagnostics_task() -> Task<Message> {
-    Task::perform(
-        async {
-            let conflicts = system::scan_conflicts().unwrap_or_default();
-            let backups = system::list_backups().unwrap_or_default();
-            (conflicts, backups)
-        },
-        |(conflicts, backups)| Message::DiagnosticsLoaded(conflicts, backups),
-    )
+    cosmic::task::future(async {
+        let conflicts = system::scan_conflicts().unwrap_or_default();
+        let backups = system::list_backups().unwrap_or_default();
+        Message::DiagnosticsLoaded(conflicts, backups)
+    })
 }
 
 fn alsa_task(cards: Vec<u32>) -> Task<Message> {
-    Task::perform(
-        async move {
+    cosmic::task::future(async move {
+        Message::AlsaLoaded(
             cards
                 .into_iter()
                 .map(|card| (card, system::read_alsa_state(card)))
-                .collect::<BTreeMap<_, _>>()
-        },
-        Message::AlsaLoaded,
-    )
+                .collect::<BTreeMap<_, _>>(),
+        )
+    })
 }
 
 /// The subscription worker: spawns the backend on its own thread and forwards

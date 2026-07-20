@@ -21,7 +21,14 @@ real-pipewire = ["dep:pipewire"]
 
 [dependencies]
 audioclock-core = { workspace = true }
-iced = { version = "0.14", features = ["tokio"] }
+# libcosmic (imported as `cosmic`) gives the app the native COSMIC look: system
+# theme/accent following, the COSMIC header bar, and the nav-bar sidebar. It
+# vendors its own iced fork, so no direct upstream `iced` dependency is needed;
+# `cosmic::iced` re-exports it. Pinned to a known-good revision. `wgpu` on top of
+# the defaults selects the GPU renderer COSMIC uses.
+cosmic = { package = "libcosmic", git = "https://github.com/pop-os/libcosmic", rev = "6359a94", features = [
+    "wgpu",
+] }
 serde = { workspace = true }
 directories = { workspace = true }
 thiserror = { workspace = true }

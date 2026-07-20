@@ -4,7 +4,9 @@ Audioclock is a native Linux desktop app for inspecting and managing PipeWire
 and WirePlumber audio-quality settings: the graph sample rate and buffer size,
 per-device bit depth and rate rules, and the stream resampler quality.
 
-It is built with [`iced`](https://iced.rs) and talks to PipeWire directly.
+It is built with [`libcosmic`](https://github.com/pop-os/libcosmic) so it looks
+and behaves natively inside the COSMIC desktop — following the system light/dark
+theme and accent colour — and talks to PipeWire directly.
 
 ## What it does
 
@@ -49,7 +51,7 @@ A two-crate Rust workspace:
 
 - `audioclock-core` — domain model, validation, fragment generation, conflict
   detection, and config load/save. Pure and side-effect-free; fully unit-tested.
-- `audioclock-gui` — the `iced` app, the PipeWire backend thread, and the
+- `audioclock-gui` — the `libcosmic` app, the PipeWire backend thread, and the
   filesystem/systemd integration.
 
 ## Development

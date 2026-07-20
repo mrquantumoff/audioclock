@@ -1,5 +1,6 @@
-//! View rendering. Each tab lives in its own submodule; this module assembles
-//! the persistent shell (sidebar, header) around the active tab's content.
+//! View rendering. Each tab lives in its own submodule; libcosmic supplies the
+//! window shell (header bar + nav-bar sidebar), so this module only assembles
+//! the active tab's content plus the header actions and footer status line.
 //!
 //! Views are pure functions of [`App`]: they read state and emit [`Message`]s,
 //! never mutating anything.
@@ -11,13 +12,15 @@ mod resample;
 mod status;
 
 use crate::app::{App, Message, StatusKind, Tab};
-use iced::widget::{Row, Space, button, checkbox, column, container, row, scrollable, text};
-use iced::{Alignment, Color, Element, Length, Theme};
+use cosmic::iced::widget::text::Style as TextStyle;
+use cosmic::iced::{Alignment, Color, Length};
+use cosmic::prelude::*;
+use cosmic::widget::{self, button, divider};
 
-/// The whole window: sidebar on the left, header + scrollable content on the
-/// right.
-pub fn root(app: &App) -> Element<'_, Message> {
-    let content = match app.tab {
+/// The active tab's content, wrapped in a padded scrollable. libcosmic frames
+/// this with the header bar and nav-bar sidebar.
+pub fn content(app: &App) -> Element<'_, Message> {
+    let body = match app.tab {
         Tab::Status => status::view(app),
         Tab::Clock => clock::view(app),
         Tab::Devices => devices::view(app),
@@ -25,89 +28,66 @@ pub fn root(app: &App) -> Element<'_, Message> {
         Tab::Diagnostics => diagnostics::view(app),
     };
 
-    let main = column![
-        header(app),
-        scrollable(container(content).padding(20).width(Length::Fill)).height(Length::Fill),
-    ]
-    .width(Length::Fill);
-
-    row![sidebar(app), main].height(Length::Fill).into()
-}
-
-/// The left navigation column.
-fn sidebar(app: &App) -> Element<'_, Message> {
-    let mut items = column![text("Audioclock").size(22)].spacing(6).padding(16);
-    for tab in Tab::ALL {
-        items = items.push(nav_button(tab, tab == app.tab));
-    }
-    container(items)
-        .width(Length::Fixed(190.0))
-        .height(Length::Fill)
-        .style(panel_style)
-        .into()
-}
-
-fn nav_button(tab: Tab, active: bool) -> Element<'static, Message> {
-    button(text(tab.label()))
+    widget::scrollable(widget::container(body).padding(space().space_m))
         .width(Length::Fill)
-        .style(if active {
-            button::primary
-        } else {
-            button::text
-        })
-        .on_press(Message::Navigate(tab))
+        .height(Length::Fill)
         .into()
 }
 
-/// The header: the status line plus global Save / Revert actions.
-fn header(app: &App) -> Element<'_, Message> {
+/// Global Save / Revert actions for the end of the header bar.
+pub fn header_end(app: &App) -> Vec<Element<'_, Message>> {
     let dirty = app.is_dirty();
-    let status = text(app.status.text.clone()).style(status_style(app.status.kind));
+    let revert = button::standard("Revert").on_press_maybe(dirty.then_some(Message::Revert));
+    let save = button::suggested("Save to disk").on_press_maybe(dirty.then_some(Message::Persist));
+    vec![revert.into(), save.into()]
+}
 
-    let dirty_marker: Element<'_, Message> = if dirty {
-        text("● unsaved changes")
-            .style(color_style(warning_color))
-            .into()
-    } else {
-        Space::new().into()
-    };
+/// The persistent status line shown along the bottom of the window.
+pub fn footer(app: &App) -> Element<'_, Message> {
+    let status = widget::text::body(app.status.text.clone())
+        .class(status_text(app.status.kind))
+        .width(Length::Fill);
 
-    let save = button(text("Save to disk"))
-        .style(button::primary)
-        .on_press_maybe(dirty.then_some(Message::Persist));
-    let revert = button(text("Revert"))
-        .style(button::secondary)
-        .on_press_maybe(dirty.then_some(Message::Revert));
+    let mut row = widget::row::with_capacity(2)
+        .push(status)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
 
-    container(
-        row![
-            column![status, dirty_marker].spacing(2).width(Length::Fill),
-            revert,
-            save,
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center),
-    )
-    .padding(16)
-    .width(Length::Fill)
-    .style(panel_style)
-    .into()
+    if app.is_dirty() {
+        row = row.push(
+            widget::text::body("● unsaved changes")
+                .class(cosmic::theme::Text::Custom(warning_text)),
+        );
+    }
+    row.into()
 }
 
 // --- shared building blocks used across tabs -------------------------------
 
-/// A titled section with a rule under the heading.
+/// The COSMIC spacing tokens (a small, medium, etc. scale that matches the rest
+/// of the desktop).
+pub(crate) fn space() -> cosmic::cosmic_theme::Spacing {
+    cosmic::theme::spacing()
+}
+
+/// A titled card: heading, a divider, then the body — the COSMIC "settings
+/// group" look.
 pub(crate) fn section<'a>(
     title: &'a str,
     body: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    column![
-        text(title).size(18),
-        iced::widget::rule::horizontal(1),
-        body.into(),
-    ]
-    .spacing(10)
-    .into()
+    let space = space();
+    let inner = widget::column::with_capacity(3)
+        .push(widget::text::title4(title))
+        .push(divider::horizontal::default())
+        .push(body.into())
+        .spacing(space.space_s);
+
+    widget::container(inner)
+        .padding(space.space_m)
+        .width(Length::Fill)
+        .class(cosmic::theme::Container::Card)
+        .into()
 }
 
 /// A labelled row: caption on the left, control on the right.
@@ -115,10 +95,13 @@ pub(crate) fn field<'a>(
     label: &'a str,
     control: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    row![text(label).width(Length::Fixed(210.0)), control.into()]
-        .spacing(12)
-        .align_y(Alignment::Center)
-        .into()
+    widget::row::with_children(vec![
+        widget::text::body(label).width(Length::Fixed(210.0)).into(),
+        control.into(),
+    ])
+    .spacing(space().space_xs)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 /// A wrapping set of rate checkboxes over the common rates, reflecting which
@@ -128,46 +111,50 @@ pub(crate) fn rate_checkboxes<'a>(
     on_toggle: impl Fn(u32, bool) -> Message + Copy + 'a,
 ) -> Element<'a, Message> {
     use audioclock_core::model::COMMON_RATES;
-    let mut wrap = Row::new().spacing(14);
-    for &rate in COMMON_RATES {
-        let checked = selected.contains(&rate);
-        wrap = wrap.push(
-            checkbox(checked)
+    let boxes: Vec<Element<'a, Message>> = COMMON_RATES
+        .iter()
+        .map(|&rate| {
+            let checked = selected.contains(&rate);
+            widget::checkbox(checked)
                 .label(format!("{}Hz", crate::app::fmt_rate(rate)))
-                .on_toggle(move |on| on_toggle(rate, on)),
-        );
-    }
-    wrap.wrap().into()
+                .on_toggle(move |on| on_toggle(rate, on))
+                .into()
+        })
+        .collect();
+    widget::flex_row(boxes).spacing(space().space_s).into()
 }
 
-/// The warning colour is not part of the palette's `Pair` set, so pull it from
-/// the base palette directly.
-fn warning_color(theme: &Theme) -> Color {
-    theme.extended_palette().warning.strong.color
+/// A subtly-tinted panel for individual device / conflict entries.
+pub(crate) fn subtle_panel<'a>(body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    widget::container(body)
+        .padding(space().space_s)
+        .width(Length::Fill)
+        .class(cosmic::theme::Container::List)
+        .into()
 }
 
-fn status_style(kind: StatusKind) -> impl Fn(&Theme) -> text::Style + Copy {
-    move |theme: &Theme| {
-        let palette = theme.extended_palette();
-        let color = match kind {
-            StatusKind::Info => palette.background.strong.color,
-            StatusKind::Success => palette.success.strong.color,
-            StatusKind::Error => palette.danger.strong.color,
-        };
-        text::Style { color: Some(color) }
-    }
-}
-
-fn color_style(pick: fn(&Theme) -> Color) -> impl Fn(&Theme) -> text::Style + Copy {
-    move |theme: &Theme| text::Style {
-        color: Some(pick(theme)),
+fn warning_text(theme: &cosmic::Theme) -> TextStyle {
+    TextStyle {
+        color: Some(srgba_to_color(theme.cosmic().warning_color())),
+        ..TextStyle::default()
     }
 }
 
-fn panel_style(theme: &Theme) -> container::Style {
-    let palette = theme.extended_palette();
-    container::Style {
-        background: Some(palette.background.weak.color.into()),
-        ..container::Style::default()
+fn status_text(kind: StatusKind) -> cosmic::theme::Text {
+    match kind {
+        StatusKind::Info => cosmic::theme::Text::Default,
+        StatusKind::Success => cosmic::theme::Text::Custom(|theme| TextStyle {
+            color: Some(srgba_to_color(theme.cosmic().success_color())),
+            ..TextStyle::default()
+        }),
+        StatusKind::Error => cosmic::theme::Text::Custom(|theme| TextStyle {
+            color: Some(srgba_to_color(theme.cosmic().destructive_color())),
+            ..TextStyle::default()
+        }),
     }
+}
+
+/// Convert a `cosmic-theme` colour into an iced [`Color`].
+fn srgba_to_color(srgba: cosmic::cosmic_theme::palette::Srgba) -> Color {
+    Color::from_rgba(srgba.red, srgba.green, srgba.blue, srgba.alpha)
 }

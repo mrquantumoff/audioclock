@@ -1,57 +1,64 @@
 //! The Diagnostics tab: validation warnings, foreign-config conflicts, the
 //! service-restart control, and the backup list.
 
-use super::section;
+use super::{section, space, subtle_panel};
 use crate::app::{App, Message};
 use audioclock_core::validate::ValidationWarning;
-use iced::widget::{button, column, container, row, text};
-use iced::{Element, Length};
+use cosmic::prelude::*;
+use cosmic::widget;
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    column![services(app), validation(app), conflicts(app), backups(app),]
-        .spacing(24)
-        .into()
+    widget::column::with_children(vec![
+        services(app),
+        validation(app),
+        conflicts(app),
+        backups(app),
+    ])
+    .spacing(space().space_l)
+    .into()
 }
 
 fn services(app: &App) -> Element<'_, Message> {
-    let restart = button(text("Restart audio services"))
-        .style(button::primary)
-        .on_press(Message::RestartServices);
-    let refresh = button(text("Rescan"))
-        .style(button::secondary)
-        .on_press(Message::RefreshDiagnostics);
-
     let _ = app; // reserved for future service-state display
+    let restart =
+        widget::button::suggested("Restart audio services").on_press(Message::RestartServices);
+    let refresh = widget::button::standard("Rescan").on_press(Message::RefreshDiagnostics);
+
     section(
         "Services",
-        column![
-            text(
+        widget::column::with_children(vec![
+            widget::text::body(
                 "Restarting reloads PipeWire, WirePlumber, and the PulseAudio \
-                 bridge so saved device rules and resampler settings take effect."
+                 bridge so saved device rules and resampler settings take effect.",
             )
-            .size(13),
-            row![restart, refresh].spacing(12),
-        ]
-        .spacing(10),
+            .into(),
+            widget::row::with_children(vec![restart.into(), refresh.into()])
+                .spacing(space().space_s)
+                .into(),
+        ])
+        .spacing(space().space_s),
     )
 }
 
 fn validation(app: &App) -> Element<'_, Message> {
-    let mut list = column![].spacing(6);
+    let mut lines: Vec<Element<'_, Message>> = Vec::new();
 
     if let Some(err) = app.validation_error() {
-        list = list.push(text(format!("✗ {err}")).size(14));
+        lines.push(widget::text::body(format!("✗ {err}")).into());
     }
 
     let warnings = app.warnings();
     if warnings.is_empty() && app.validation_error().is_none() {
-        list = list.push(text("✓ Configuration is valid.").size(14));
+        lines.push(widget::text::body("✓ Configuration is valid.").into());
     }
     for warning in &warnings {
-        list = list.push(text(describe_warning(warning)).size(14));
+        lines.push(widget::text::body(describe_warning(warning)).into());
     }
 
-    section("Validation", list)
+    section(
+        "Validation",
+        widget::column::with_children(lines).spacing(space().space_xxs),
+    )
 }
 
 fn describe_warning(warning: &ValidationWarning) -> String {
@@ -66,51 +73,53 @@ fn conflicts(app: &App) -> Element<'_, Message> {
     if app.conflicts.is_empty() {
         return section(
             "Config conflicts",
-            text("✓ No foreign config overrides Audioclock's keys.").size(14),
+            widget::text::body("✓ No foreign config overrides Audioclock's keys."),
         );
     }
 
-    let mut list = column![].spacing(8);
-    for conflict in &app.conflicts {
-        list = list.push(
-            container(
-                column![
-                    text(format!("{} (line {})", conflict.key, conflict.line)).size(14),
-                    text(conflict.path.display().to_string()).size(12),
-                ]
-                .spacing(2),
+    let cards: Vec<Element<'_, Message>> = app
+        .conflicts
+        .iter()
+        .map(|conflict| {
+            subtle_panel(
+                widget::column::with_children(vec![
+                    widget::text::body(format!("{} (line {})", conflict.key, conflict.line)).into(),
+                    widget::text::caption(conflict.path.display().to_string()).into(),
+                ])
+                .spacing(space().space_xxxs),
             )
-            .padding(10)
-            .width(Length::Fill)
-            .style(super::panel_style),
-        );
-    }
+        })
+        .collect();
 
     section(
         "Config conflicts",
-        column![
-            text(
+        widget::column::with_children(vec![
+            widget::text::body(
                 "These files are not owned by Audioclock but set keys it also \
-                 manages. Depending on load order they may override it."
+                 manages. Depending on load order they may override it.",
             )
-            .size(13),
-            list,
-        ]
-        .spacing(10),
+            .into(),
+            widget::column::with_children(cards)
+                .spacing(space().space_s)
+                .into(),
+        ])
+        .spacing(space().space_s),
     )
 }
 
 fn backups(app: &App) -> Element<'_, Message> {
     let body: Element<'_, Message> = if app.backups.is_empty() {
-        text("No backups yet. One is made each time you save over existing files.")
-            .size(13)
+        widget::text::caption("No backups yet. One is made each time you save over existing files.")
             .into()
     } else {
-        let mut list = column![].spacing(4);
-        for path in &app.backups {
-            list = list.push(text(path.display().to_string()).size(12));
-        }
-        list.into()
+        let lines: Vec<Element<'_, Message>> = app
+            .backups
+            .iter()
+            .map(|path| widget::text::caption(path.display().to_string()).into())
+            .collect();
+        widget::column::with_children(lines)
+            .spacing(space().space_xxxs)
+            .into()
     };
     section("Backups", body)
 }

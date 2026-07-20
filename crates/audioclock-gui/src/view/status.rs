@@ -1,21 +1,20 @@
 //! The Status tab: a read-only, live view of the graph clock and every audio
 //! device, including the *actual* ALSA hardware format when a stream is open.
 
-use super::{field, section};
+use super::{field, section, space, subtle_panel};
 use crate::app::{App, Message, fmt_rate};
 use crate::backend::{DeviceInfo, LiveSettings};
-use iced::widget::{column, container, row, text};
-use iced::{Element, Length};
+use cosmic::prelude::*;
+use cosmic::widget;
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let Some(live) = &app.live else {
-        return text("Waiting for PipeWire… (config editing still works offline)")
-            .size(16)
+        return widget::text::body("Waiting for PipeWire… (config editing still works offline)")
             .into();
     };
 
-    column![graph_clock(app), devices(app, &live.devices)]
-        .spacing(24)
+    widget::column::with_children(vec![graph_clock(app), devices(app, &live.devices)])
+        .spacing(space().space_l)
         .into()
 }
 
@@ -30,37 +29,42 @@ fn graph_clock(app: &App) -> Element<'_, Message> {
         .map_or_else(|| "unknown".to_owned(), |q| q.to_string());
     let forced_quantum = settings.and_then(LiveSettings::forced_quantum);
 
-    let force_note = |forced: Option<u32>| match forced {
-        Some(v) => text(format!("forced to {v}")).size(13),
-        None => text("adaptive").size(13),
-    };
-
     section(
         "Live graph clock",
-        column![
-            field(
-                "Current rate",
-                row![text(rate), force_note(forced_rate)].spacing(10)
-            ),
+        widget::column::with_children(vec![
+            field("Current rate", value_row(rate, force_note(forced_rate))),
             field(
                 "Current buffer (quantum)",
-                row![text(quantum), force_note(forced_quantum)].spacing(10)
+                value_row(quantum, force_note(forced_quantum)),
             ),
-        ]
-        .spacing(8),
+        ])
+        .spacing(space().space_xs),
     )
+}
+
+fn force_note<'a>(forced: Option<u32>) -> Element<'a, Message> {
+    match forced {
+        Some(v) => widget::text::caption(format!("forced to {v}")).into(),
+        None => widget::text::caption("adaptive").into(),
+    }
+}
+
+fn value_row(text: String, note: Element<'_, Message>) -> Element<'_, Message> {
+    widget::row::with_children(vec![widget::text::body(text).into(), note])
+        .spacing(space().space_xs)
+        .into()
 }
 
 fn devices<'a>(app: &'a App, devices: &'a [DeviceInfo]) -> Element<'a, Message> {
     if devices.is_empty() {
-        return section("Devices", text("No audio devices detected."));
+        return section("Devices", widget::text::body("No audio devices detected."));
     }
 
-    let mut list = column![].spacing(10);
-    for device in devices {
-        list = list.push(device_card(app, device));
-    }
-    section("Devices", list)
+    let cards: Vec<Element<'a, Message>> = devices.iter().map(|d| device_card(app, d)).collect();
+    section(
+        "Devices",
+        widget::column::with_children(cards).spacing(space().space_s),
+    )
 }
 
 fn device_card<'a>(app: &'a App, device: &'a DeviceInfo) -> Element<'a, Message> {
@@ -74,21 +78,22 @@ fn device_card<'a>(app: &'a App, device: &'a DeviceInfo) -> Element<'a, Message>
                 .format
                 .as_ref()
                 .map_or_else(|| "?".to_owned(), ToString::to_string);
-            text(format!("running at {rate}, {format}")).size(13).into()
+            widget::text::caption(format!("running at {rate}, {format}")).into()
         }
-        _ => text("idle (no stream open)").size(13).into(),
+        _ => widget::text::caption("idle (no stream open)").into(),
     };
 
-    container(
-        column![
-            text(&device.description).size(16),
-            text(&device.node_name).size(12),
-            row![text(device.media_class.clone()).size(13), hw_line].spacing(16),
-        ]
-        .spacing(3),
+    subtle_panel(
+        widget::column::with_children(vec![
+            widget::text::body(device.description.as_str()).into(),
+            widget::text::caption(device.node_name.as_str()).into(),
+            widget::row::with_children(vec![
+                widget::text::caption(device.media_class.as_str()).into(),
+                hw_line,
+            ])
+            .spacing(space().space_s)
+            .into(),
+        ])
+        .spacing(space().space_xxxs),
     )
-    .padding(12)
-    .width(Length::Fill)
-    .style(super::panel_style)
-    .into()
 }
