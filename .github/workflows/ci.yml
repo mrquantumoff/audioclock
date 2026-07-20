@@ -35,8 +35,14 @@ jobs:
           cargo clippy -p audioclock-core --all-targets
           cargo clippy -p audioclock-gui --no-default-features --all-targets
 
+      # `--workspace` would build the GUI with its default `real-pipewire`
+      # feature, which needs libpipewire headers this job intentionally omits.
+      # Test the core and the mock GUI instead; the real backend is covered by
+      # the `pipewire` job below.
       - name: Tests
-        run: cargo test --workspace
+        run: |
+          cargo test -p audioclock-core
+          cargo test -p audioclock-gui --no-default-features
 
       - name: Build mock GUI
         run: cargo build -p audioclock-gui --no-default-features
