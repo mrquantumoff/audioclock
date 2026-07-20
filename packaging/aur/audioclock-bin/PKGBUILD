@@ -1,4 +1,4 @@
-# Maintainer: MrQuantumOFF <demiryerli@gmail.com>
+# Maintainer: MrQuantumOFF <me@mrquantumoff.dev>
 
 # GitHub slug the release .deb is downloaded from. The release pipeline rewrites
 # this line to ${{ github.repository }} at publish time.
