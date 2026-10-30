@@ -6,6 +6,7 @@
 
 mod app;
 mod backend;
+mod icons;
 mod system;
 mod view;
 
@@ -20,6 +21,9 @@ fn main() -> cosmic::iced::Result {
         )
         .init();
 
-    let settings = cosmic::app::Settings::default().size(Size::new(1100.0, 720.0));
+    let mut settings = cosmic::app::Settings::default().size(Size::new(1100.0, 720.0));
+    if let Some(theme) = icons::fallback_theme() {
+        settings = settings.default_icon_theme(theme);
+    }
     cosmic::app::run::<App>(settings, ())
 }

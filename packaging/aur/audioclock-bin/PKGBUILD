@@ -5,7 +5,7 @@
 _ghrepo="mrquantumoff/audioclock"
 
 pkgname=audioclock-bin
-pkgver=0.1.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Inspect and manage PipeWire and WirePlumber audio clock and format settings (prebuilt)"
 arch=('x86_64' 'aarch64')
