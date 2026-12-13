@@ -79,7 +79,8 @@ pub fn save(state: &AppState) -> Result<(), StoreError> {
     save_to(&path, state)
 }
 
-/// Persist state to an explicit path. Testable without touching `$HOME`.
+/// Persist state to an explicit path atomically (write temp + rename).
+/// Testable without touching `$HOME`.
 pub fn save_to(path: &std::path::Path, state: &AppState) -> Result<(), StoreError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|source| StoreError::Write {
@@ -88,7 +89,12 @@ pub fn save_to(path: &std::path::Path, state: &AppState) -> Result<(), StoreErro
         })?;
     }
     let text = toml::to_string_pretty(state)?;
-    std::fs::write(path, text).map_err(|source| StoreError::Write {
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, text).map_err(|source| StoreError::Write {
+        path: tmp.clone(),
+        source,
+    })?;
+    std::fs::rename(&tmp, path).map_err(|source| StoreError::Write {
         path: path.to_path_buf(),
         source,
     })

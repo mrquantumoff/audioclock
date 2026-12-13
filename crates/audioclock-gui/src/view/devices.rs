@@ -1,81 +1,167 @@
 //! The Devices tab: per-device WirePlumber rules forcing bit depth, rate, and
-//! allowed rates. These apply on service restart, not live.
+//! allowed rates. Detected hardware is shown with friendly names and live ALSA
+//! status so users never have to decipher raw `alsa_output.*` strings first.
 
-use super::{field, rate_checkboxes, section, space, subtle_panel};
-use crate::app::{App, FormatChoice, Message, RateChoice};
+use super::{
+    BadgeTone, badge, page_header, rate_checkboxes, section, space, subtle_panel,
+    warning_text_class,
+};
+use crate::app::{App, FormatChoice, Message, RateChoice, fmt_rate};
+use crate::backend::DeviceInfo;
 use audioclock_core::model::DeviceRule;
+use cosmic::iced::{Alignment, Length};
 use cosmic::prelude::*;
-use cosmic::widget;
+use cosmic::widget::{self, button, settings};
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    widget::column::with_children(vec![add_device(app), rules(app), note()])
-        .spacing(space().space_l)
-        .into()
+    let space = space();
+    widget::column::with_children(vec![
+        page_header(
+            "Devices",
+            "Override bit depth (sample format) and sample rates for specific ALSA devices via WirePlumber. Save changes and restart audio services to apply.",
+        ),
+        detected_devices(app),
+        configured_rules(app),
+    ])
+    .spacing(space.space_m)
+    .width(Length::Fill)
+    .into()
 }
 
-/// The picker for turning a detected device into a new rule.
-fn add_device(app: &App) -> Element<'_, Message> {
-    let detected: Vec<String> = app
-        .live
-        .as_ref()
-        .map(|s| s.devices.iter().map(|d| d.node_name.clone()).collect())
-        .unwrap_or_default();
-
-    let body: Element<'_, Message> = if detected.is_empty() {
-        widget::text::caption(
-            "No devices detected to add. (Connect to PipeWire, or edit config.toml directly.)",
-        )
-        .into()
-    } else {
-        let selected = app
-            .add_device_pick
-            .as_ref()
-            .and_then(|p| detected.iter().position(|d| d == p));
-        let values = detected.clone();
-        let picker = widget::dropdown(detected, selected, move |i| {
-            Message::AddDevicePicked(values[i].clone())
-        });
-
-        widget::row::with_children(vec![
-            picker.into(),
-            widget::button::suggested("Add rule")
-                .on_press_maybe(
-                    app.add_device_pick
-                        .is_some()
-                        .then_some(Message::AddDeviceRule),
-                )
-                .into(),
-        ])
-        .spacing(space().space_s)
-        .align_y(cosmic::iced::Alignment::Center)
-        .into()
+/// Live detected PipeWire devices with one-click "Add Rule" buttons.
+fn detected_devices(app: &App) -> Element<'_, Message> {
+    let Some(live) = &app.live else {
+        return section(
+            "Detected Audio Devices",
+            widget::text::body(
+                "Not connected to PipeWire. Existing saved rules below can still be edited offline.",
+            ),
+        );
     };
 
-    section("Add a device rule", body)
+    if live.devices.is_empty() {
+        return section(
+            "Detected Audio Devices",
+            widget::text::body("No audio devices detected on the PipeWire graph."),
+        );
+    }
+
+    let mut sec = settings::section().title("Detected Audio Devices");
+    for device in &live.devices {
+        sec = sec.add(detected_device_row(app, device));
+    }
+    sec.into()
 }
 
-fn rules(app: &App) -> Element<'_, Message> {
+fn detected_device_row<'a>(app: &'a App, device: &'a DeviceInfo) -> Element<'a, Message> {
+    let space = space();
+    let has_rule = app.rule_for_node(&device.node_name).is_some();
+
+    let hw_badge = match device.alsa_card.and_then(|c| app.alsa.get(&c)) {
+        Some(alsa) if alsa.is_open() => {
+            let rate = alsa
+                .rate
+                .map_or_else(|| "?".to_owned(), |r| format!("{}Hz", fmt_rate(r)));
+            let format = alsa
+                .format
+                .as_ref()
+                .map_or_else(|| "?".to_owned(), ToString::to_string);
+            badge(format!("● {rate} · {format}"), BadgeTone::Success)
+        }
+        _ => badge("Idle", BadgeTone::Neutral),
+    };
+
+    let dir_tone = if device.is_output() {
+        BadgeTone::Accent
+    } else {
+        BadgeTone::Neutral
+    };
+
+    let info = widget::column::with_children(vec![
+        widget::text::body(device.description.as_str()).into(),
+        widget::row::with_children(vec![badge(device.direction_label(), dir_tone), hw_badge])
+            .spacing(space.space_xs)
+            .align_y(Alignment::Center)
+            .into(),
+        widget::text::caption(device.node_name.as_str()).into(),
+    ])
+    .spacing(space.space_xxs)
+    .width(Length::Fill);
+
+    let trailing: Element<'a, Message> = if has_rule {
+        badge("Rule added ✓", BadgeTone::Success)
+    } else {
+        button::suggested("Add Rule")
+            .on_press(Message::AddDeviceRuleFor(device.node_name.clone()))
+            .into()
+    };
+
+    widget::row::with_children(vec![info.into(), trailing])
+        .spacing(space.space_s)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .into()
+}
+
+fn configured_rules(app: &App) -> Element<'_, Message> {
     if app.edited.devices.is_empty() {
-        return section("Device rules", widget::text::body("No device rules yet."));
+        return section(
+            "Device Rules",
+            widget::text::body(
+                "No per-device rules configured yet. Pick any detected device above to override its bit depth or sample rate.",
+            ),
+        );
     }
+
     let cards: Vec<Element<'_, Message>> = app
         .edited
         .devices
         .iter()
         .enumerate()
-        .map(|(i, rule)| rule_card(i, rule))
+        .map(|(i, rule)| rule_card(app, i, rule))
         .collect();
-    section(
-        "Device rules",
-        widget::column::with_children(cards).spacing(space().space_s),
-    )
+
+    widget::column::with_children(vec![
+        widget::text::heading(format!("Device Rules ({})", app.edited.devices.len())).into(),
+        widget::column::with_children(cards)
+            .spacing(space().space_m)
+            .width(Length::Fill)
+            .into(),
+    ])
+    .spacing(space().space_xs)
+    .width(Length::Fill)
+    .into()
 }
 
-fn rule_card(index: usize, rule: &DeviceRule) -> Element<'_, Message> {
-    let title = rule
-        .display_name
-        .clone()
+fn rule_card<'a>(app: &'a App, index: usize, rule: &'a DeviceRule) -> Element<'a, Message> {
+    let space = space();
+    let live_device = app.live.as_ref().and_then(|s| {
+        s.devices
+            .iter()
+            .find(|d| d.node_name == rule.device_match.value())
+    });
+
+    let title = live_device
+        .map(|d| d.description.clone())
+        .or_else(|| rule.display_name.clone())
         .unwrap_or_else(|| rule.device_match.value().to_owned());
+
+    let conn_badge = match live_device {
+        Some(dev) => match dev.alsa_card.and_then(|c| app.alsa.get(&c)) {
+            Some(alsa) if alsa.is_open() => {
+                let rate = alsa
+                    .rate
+                    .map_or_else(|| "?".to_owned(), |r| format!("{}Hz", fmt_rate(r)));
+                let fmt = alsa
+                    .format
+                    .as_ref()
+                    .map_or_else(|| "?".to_owned(), ToString::to_string);
+                badge(format!("● Active · {rate} · {fmt}"), BadgeTone::Success)
+            }
+            _ => badge("Connected · Idle", BadgeTone::Neutral),
+        },
+        None => badge("Offline / Disconnected", BadgeTone::Warning),
+    };
 
     let format_choice = match &rule.forced_format {
         Some(format) => FormatChoice::Fixed(format.clone()),
@@ -105,34 +191,54 @@ fn rule_card(index: usize, rule: &DeviceRule) -> Element<'_, Message> {
 
     let header = widget::row::with_children(vec![
         widget::column::with_children(vec![
-            widget::text::body(title).into(),
-            widget::text::caption(rule.device_match.value().to_owned()).into(),
+            widget::text::heading(title).into(),
+            conn_badge,
+            widget::text::caption(format!(
+                "{} = {}",
+                rule.device_match.property_key(),
+                rule.device_match.value()
+            ))
+            .into(),
         ])
-        .spacing(space().space_xxxs)
-        .width(cosmic::iced::Length::Fill)
+        .spacing(space.space_xxs)
+        .width(Length::Fill)
         .into(),
-        widget::button::destructive("Remove")
+        button::destructive("Remove")
             .on_press(Message::RemoveDeviceRule(index))
             .into(),
     ])
-    .align_y(cosmic::iced::Alignment::Center);
+    .spacing(space.space_s)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
 
-    subtle_panel(
-        widget::column::with_children(vec![
-            header.into(),
-            field("Forced bit depth", format_pick),
-            field("Forced rate", rate_pick),
-            field("Allowed rates", allowed),
-        ])
-        .spacing(space().space_s),
-    )
-}
+    let mut sec = settings::section()
+        .add(header)
+        .add(
+            settings::item::builder("Forced bit depth (format)")
+                .description("Pin the PCM sample format sent to this ALSA device.")
+                .control(format_pick),
+        )
+        .add(
+            settings::item::builder("Forced sample rate")
+                .description("Pin this device to a single sample rate regardless of the graph.")
+                .control(rate_pick),
+        )
+        .add(
+            settings::item::builder("Allowed sample rates")
+                .description(
+                    "Restrict which rates this device may run at. Leave all unchecked to follow the graph.",
+                )
+                .flex_control(allowed),
+        );
 
-fn note() -> Element<'static, Message> {
-    widget::text::caption(
-        "Device rules are WirePlumber ALSA rules. Save to disk, then restart \
-         services (Diagnostics tab) for them to take effect — they cannot be \
-         applied to the running graph live.",
-    )
-    .into()
+    if !rule.has_overrides() {
+        sec = sec.add(subtle_panel(
+            widget::text::caption(
+                "No overrides selected yet — this rule will not be written to WirePlumber until you choose a bit depth, rate, or allowed rate list.",
+            )
+            .class(warning_text_class()),
+        ));
+    }
+
+    sec.into()
 }

@@ -32,9 +32,15 @@ fn canned_devices() -> Vec<DeviceInfo> {
 fn initial_settings() -> BTreeMap<String, String> {
     [
         ("clock.rate", "48000"),
+        (
+            "clock.allowed-rates",
+            "[ 44100 48000 88200 96000 176400 192000 ]",
+        ),
+        ("clock.force-rate", "0"),
         ("clock.quantum", "1024"),
         ("clock.min-quantum", "32"),
         ("clock.max-quantum", "8192"),
+        ("clock.force-quantum", "0"),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
@@ -59,12 +65,14 @@ pub fn spawn(events: EventSender) -> CommandSender {
         .name("audioclock-mock".to_owned())
         .spawn(move || {
             let mut settings = initial_settings();
+            let _ = events.unbounded_send(BackendEvent::Connected { is_mock: true });
             let _ = events.unbounded_send(BackendEvent::Snapshot(snapshot(&settings)));
 
             while let Ok(command) = cmd_rx.recv() {
                 match command {
                     Command::Terminate => break,
-                    Command::Refresh => {
+                    Command::Refresh | Command::Reconnect => {
+                        let _ = events.unbounded_send(BackendEvent::Connected { is_mock: true });
                         let _ = events.unbounded_send(BackendEvent::Snapshot(snapshot(&settings)));
                     }
                     Command::SetSettings(pairs) => {
@@ -77,13 +85,6 @@ pub fn spawn(events: EventSender) -> CommandSender {
                                     settings.remove(&key);
                                 }
                             }
-                        }
-                        // Forcing a rate is reflected in the live rate, matching
-                        // how PipeWire echoes clock.force-rate into clock.rate.
-                        if let Some(forced) = settings.get("clock.force-rate").cloned()
-                            && forced != "0"
-                        {
-                            settings.insert("clock.rate".to_owned(), forced);
                         }
                         let _ = events.unbounded_send(BackendEvent::Snapshot(snapshot(&settings)));
                     }

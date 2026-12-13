@@ -16,7 +16,7 @@ const FALLBACK_THEMES: [&str; 2] = ["Adwaita", "breeze"];
 /// installed and should be left in charge (so it keeps following live
 /// COSMIC config changes).
 pub fn fallback_theme() -> Option<String> {
-    let configured = cosmic::config::icon_theme();
+    let configured = cosmic::icon_theme::default();
     if is_installed(&configured) {
         return None;
     }
@@ -27,6 +27,17 @@ pub fn fallback_theme() -> Option<String> {
         .find(|t| is_installed(t))?;
     tracing::info!("icon theme {configured:?} not installed; using {theme:?}");
     Some(theme)
+}
+
+/// Whether libcosmic's built-in `nav_bar_toggle` icons exist in the active
+/// icon theme (which is normally only true on COSMIC).
+pub fn has_native_nav_toggle_icons() -> bool {
+    cosmic::widget::icon::from_name("navbar-open-symbolic")
+        .path()
+        .is_some()
+        && cosmic::widget::icon::from_name("navbar-closed-symbolic")
+            .path()
+            .is_some()
 }
 
 /// Whether an icon theme with this name exists in any XDG icon directory.

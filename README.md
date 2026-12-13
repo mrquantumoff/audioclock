@@ -8,15 +8,22 @@ theme and accent and talks to PipeWire directly.
 
 ## Features
 
-- **Status** — live view of the graph clock and every device, including the
+- **Overview** — live dashboard of the graph sample rate, buffer latency in
+  milliseconds, resampler status, system health, and every device with its
   *actual* hardware rate/format read from ALSA when a stream is open.
-- **Graph clock** — set the default, allowed, and forced rate and the buffer
-  size. Apply **live** to the running graph, or **persist** across reboots.
-- **Devices** — per-device WirePlumber rules forcing bit depth, rate, and
-  allowed rates.
-- **Resampler** — the stream `resample.quality` (0–14).
-- **Diagnostics** — validation warnings, conflicting foreign config, one-click
-  service restart, and the backup list.
+- **Clock & Quality** — curated presets, live PipeWire sync, allowed/default/locked
+  sample rates, buffer sizes with live latency readouts, and stream
+  `resample.quality` (0–14).
+- **Devices** — friendly list of detected hardware with one-click per-device
+  WirePlumber rules forcing bit depth, rate, and allowed rates.
+- **System** — live-watched validation and foreign-config conflict detection,
+  one-click service restart with automatic PipeWire reconnection, generated
+  drop-in preview, and backups.
+- **About** — installed version, latest GitHub release check, and release notes.
+- **Real-time config sync** — edits to `~/.config/audioclock/config.toml` and
+  PipeWire/WirePlumber drop-in directories are watched on disk and reflected
+  automatically. Use the header toggle (`Ctrl+B` / `F9`) to hide or show the
+  navigation sidebar.
 
 Persistent changes are written as drop-in config fragments; Audioclock only
 touches files it owns and backs up anything it replaces to

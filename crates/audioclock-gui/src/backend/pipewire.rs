@@ -3,6 +3,10 @@
 //! Everything in this file runs on the backend thread. The objects here are
 //! `!Send`, held in `Rc<RefCell<..>>` and mutated from the loop's callbacks; do
 //! not attempt to move any of them off this thread.
+//!
+//! If PipeWire restarts (either externally or via the app's "Restart audio
+//! services" button), the loop detects the core disconnect, notifies the GUI,
+//! and automatically reconnects.
 
 use super::{
     BackendEvent, Command, CommandSender, DeviceInfo, EventSender, LiveSettings, SETTINGS_SUBJECT,
@@ -15,6 +19,9 @@ use pw::types::ObjectType;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// The `metadata.name` of the graph-wide settings object we read and write.
 const SETTINGS_METADATA_NAME: &str = "settings";
@@ -98,29 +105,69 @@ fn device_from_props(id: u32, props: &spa::utils::dict::DictRef) -> Option<Devic
 /// The returned [`CommandSender`] is cloneable and `Send`; dropping every clone
 /// does not stop the loop — send [`Command::Terminate`] for that.
 pub fn spawn(events: EventSender) -> CommandSender {
-    // Create the command channel on this (caller) thread so we can hand back the
-    // sender immediately; the receiver moves into the loop thread below.
-    let (cmd_tx, cmd_rx) = pw::channel::channel::<Command>();
+    let active_tx: Arc<Mutex<Option<pw::channel::Sender<Command>>>> = Arc::new(Mutex::new(None));
+    let terminated = Arc::new(AtomicBool::new(false));
+
+    let thread_tx = active_tx.clone();
+    let thread_terminated = terminated.clone();
 
     std::thread::Builder::new()
         .name("audioclock-pipewire".to_owned())
         .spawn(move || {
-            if let Err(err) = run(&events, cmd_rx) {
-                let _ = events.unbounded_send(BackendEvent::Error(err));
+            pw::init();
+
+            while !thread_terminated.load(Ordering::SeqCst) && !events.is_closed() {
+                let (cmd_tx, cmd_rx) = pw::channel::channel::<Command>();
+                if let Ok(mut guard) = thread_tx.lock() {
+                    *guard = Some(cmd_tx);
+                }
+
+                let outcome = run_once(&events, cmd_rx, &thread_terminated);
+
+                if let Ok(mut guard) = thread_tx.lock() {
+                    *guard = None;
+                }
+
+                if thread_terminated.load(Ordering::SeqCst) || events.is_closed() {
+                    break;
+                }
+
+                let reason = match outcome {
+                    Ok(()) => "Reconnecting to PipeWire…".to_owned(),
+                    Err(err) => err,
+                };
+                let _ = events.unbounded_send(BackendEvent::Disconnected(reason));
+
+                // Wait briefly before reconnecting, waking quickly if terminated.
+                for _ in 0..10 {
+                    if thread_terminated.load(Ordering::SeqCst) || events.is_closed() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(150));
+                }
             }
         })
         .expect("spawn pipewire backend thread");
 
     CommandSender::new(move |command| {
-        // A send error means the loop has ended; nothing useful to do.
-        let _ = cmd_tx.send(command);
+        if matches!(command, Command::Terminate) {
+            terminated.store(true, Ordering::SeqCst);
+        }
+        if let Ok(guard) = active_tx.lock()
+            && let Some(tx) = guard.as_ref()
+        {
+            let _ = tx.send(command);
+        }
     })
 }
 
-/// The body of the backend thread: build the loop, wire up listeners, run.
-fn run(events: &EventSender, cmd_rx: pw::channel::Receiver<Command>) -> Result<(), String> {
-    pw::init();
-
+/// One PipeWire connection session: build the loop, wire up listeners, run
+/// until disconnected, asked to reconnect, or terminated.
+fn run_once(
+    events: &EventSender,
+    cmd_rx: pw::channel::Receiver<Command>,
+    terminated: &Arc<AtomicBool>,
+) -> Result<(), String> {
     let main_loop = pw::main_loop::MainLoopRc::new(None).map_err(|e| format!("main loop: {e}"))?;
     let context =
         pw::context::ContextRc::new(&main_loop, None).map_err(|e| format!("context: {e}"))?;
@@ -131,6 +178,8 @@ fn run(events: &EventSender, cmd_rx: pw::channel::Receiver<Command>) -> Result<(
         .get_registry_rc()
         .map_err(|e| format!("get registry: {e}"))?;
 
+    let _ = events.unbounded_send(BackendEvent::Connected { is_mock: false });
+
     let shared = Rc::new(RefCell::new(Shared {
         devices: BTreeMap::new(),
         settings: BTreeMap::new(),
@@ -140,14 +189,27 @@ fn run(events: &EventSender, cmd_rx: pw::channel::Receiver<Command>) -> Result<(
         events: events.clone(),
     }));
 
-    // Report core-level errors (e.g. permission denied) to the GUI.
+    let disconnect_reason: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+
+    // Report core-level errors to the GUI; quit the loop on core disconnect so
+    // the outer loop automatically reconnects.
     let _core_listener = {
         let events = events.clone();
+        let ml_weak = main_loop.downgrade();
+        let disconnect_reason = disconnect_reason.clone();
         core.add_listener_local()
             .error(move |id, _seq, res, message| {
-                let _ = events.unbounded_send(BackendEvent::Error(format!(
-                    "PipeWire error on object {id} ({res}): {message}"
-                )));
+                if res == -32 || res == -104 || res == -108 {
+                    *disconnect_reason.borrow_mut() =
+                        Some(format!("PipeWire disconnected: {message}"));
+                    if let Some(ml) = ml_weak.upgrade() {
+                        ml.quit();
+                    }
+                } else {
+                    let _ = events.unbounded_send(BackendEvent::Error(format!(
+                        "PipeWire error on object {id} ({res}): {message}"
+                    )));
+                }
             })
             .register()
     };
@@ -188,8 +250,15 @@ fn run(events: &EventSender, cmd_rx: pw::channel::Receiver<Command>) -> Result<(
     let _attached = {
         let main_loop_weak = main_loop.downgrade();
         let shared = shared.clone();
+        let terminated = terminated.clone();
         cmd_rx.attach(main_loop.loop_(), move |command| match command {
             Command::Terminate => {
+                terminated.store(true, Ordering::SeqCst);
+                if let Some(ml) = main_loop_weak.upgrade() {
+                    ml.quit();
+                }
+            }
+            Command::Reconnect => {
                 if let Some(ml) = main_loop_weak.upgrade() {
                     ml.quit();
                 }
@@ -211,7 +280,12 @@ fn run(events: &EventSender, cmd_rx: pw::channel::Receiver<Command>) -> Result<(
     };
 
     main_loop.run();
-    Ok(())
+
+    if let Some(reason) = disconnect_reason.borrow_mut().take() {
+        Err(reason)
+    } else {
+        Ok(())
+    }
 }
 
 /// React to a newly-announced global object: track audio nodes, and bind the

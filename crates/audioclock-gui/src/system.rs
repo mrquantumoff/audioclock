@@ -44,14 +44,14 @@ fn io_err<'p>(
 }
 
 /// `~/.config` (the root the fragment relative paths are joined onto).
-fn config_root() -> Result<PathBuf, SystemError> {
+pub fn config_root() -> Result<PathBuf, SystemError> {
     BaseDirs::new()
         .map(|dirs| dirs.config_dir().to_path_buf())
         .ok_or(SystemError::NoConfigDir)
 }
 
 /// `~/.local/state/audioclock/backups` (or a data-dir fallback).
-fn backups_root() -> Result<PathBuf, SystemError> {
+pub fn backups_root() -> Result<PathBuf, SystemError> {
     let dirs =
         ProjectDirs::from("dev", "mrquantumoff", "audioclock").ok_or(SystemError::NoConfigDir)?;
     let base = dirs

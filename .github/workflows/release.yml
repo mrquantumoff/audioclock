@@ -79,7 +79,7 @@ jobs:
     container: fedora:41
     steps:
       - name: Install build dependencies
-        run: dnf -y install gcc clang pipewire-devel libxkbcommon-devel wayland-devel pkgconf-pkg-config git rpm-build
+        run: dnf -y install gcc clang cmake pipewire-devel libxkbcommon-devel wayland-devel pkgconf-pkg-config git rpm-build
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.setup.outputs.tag }}

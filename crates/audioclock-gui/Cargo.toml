@@ -34,9 +34,11 @@ cosmic = { package = "libcosmic", git = "https://github.com/pop-os/libcosmic", f
 ] }
 serde = { workspace = true }
 directories = { workspace = true }
+notify = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+ureq = { workspace = true }
 pipewire = { workspace = true, optional = true }
 
 

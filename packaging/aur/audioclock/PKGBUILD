@@ -6,14 +6,14 @@
 _ghrepo="mrquantumoff/audioclock"
 
 pkgname=audioclock
-pkgver=0.3.0
+pkgver=0.4.0
 pkgrel=1
 pkgdesc="Inspect and manage PipeWire and WirePlumber audio clock and format settings"
 arch=('x86_64' 'aarch64')
 url="https://github.com/${_ghrepo}"
 license=('MIT')
 depends=('pipewire' 'wireplumber')
-makedepends=('rust' 'cargo' 'pipewire' 'clang')
+makedepends=('rust' 'cargo' 'pipewire' 'clang' 'cmake')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/${_ghrepo}/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 
