@@ -284,6 +284,9 @@ fn device_card<'a>(app: &'a App, device: &'a DeviceInfo) -> Element<'a, Message>
             if !rule.allowed_rates.is_empty() {
                 parts.push(format!("{} rates", rule.allowed_rates.len()));
             }
+            if rule.disable_suspend {
+                parts.push("awake".to_owned());
+            }
             badge(format!("Rule: {}", parts.join(" · ")), BadgeTone::Accent)
         });
 

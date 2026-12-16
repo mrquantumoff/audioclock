@@ -15,7 +15,8 @@ theme and accent and talks to PipeWire directly.
   sample rates, buffer sizes with live latency readouts, and stream
   `resample.quality` (0–14).
 - **Devices** — friendly list of detected hardware with one-click per-device
-  WirePlumber rules forcing bit depth, rate, and allowed rates.
+  WirePlumber rules forcing bit depth, rate, and allowed rates, or keeping a
+  device awake to stop idle-suspend pops on USB DACs.
 - **System** — live-watched validation and foreign-config conflict detection,
   one-click service restart with automatic PipeWire reconnection, generated
   drop-in preview, and backups.

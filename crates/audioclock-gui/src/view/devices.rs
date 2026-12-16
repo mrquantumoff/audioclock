@@ -229,12 +229,21 @@ fn rule_card<'a>(app: &'a App, index: usize, rule: &'a DeviceRule) -> Element<'a
                     "Restrict which rates this device may run at. Leave all unchecked to follow the graph.",
                 )
                 .flex_control(allowed),
+        )
+        .add(
+            settings::item::builder("Keep device awake")
+                .description(
+                    "Never suspend this device when idle. Fixes pops, clicks, or slow wakeups on some USB DACs; keeps the device powered.",
+                )
+                .toggler(rule.disable_suspend, move |on| {
+                    Message::DeviceDisableSuspendToggled(index, on)
+                }),
         );
 
     if !rule.has_overrides() {
         sec = sec.add(subtle_panel(
             widget::text::caption(
-                "No overrides selected yet — this rule will not be written to WirePlumber until you choose a bit depth, rate, or allowed rate list.",
+                "No overrides selected yet — this rule will not be written to WirePlumber until you choose a bit depth, rate, allowed rate list, or keep it awake.",
             )
             .class(warning_text_class()),
         ));

@@ -114,6 +114,9 @@ fn device_rule_block(rule: &DeviceRule) -> String {
             rate_array(&rule.allowed_rates)
         );
     }
+    if rule.disable_suspend {
+        let _ = writeln!(out, "        session.suspend-timeout-seconds = 0");
+    }
     let _ = writeln!(out, "      }}");
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "  }}");
@@ -244,6 +247,21 @@ mod tests {
         assert!(text.contains("audio.format        = \"S24LE\""));
         assert!(text.contains("audio.rate          = 96000"));
         assert!(text.contains("audio.allowed-rates = [ 48000, 96000 ]"));
+        assert!(!text.contains("session.suspend-timeout-seconds"));
+    }
+
+    #[test]
+    fn devices_fragment_emits_suspend_override_alone() {
+        let rule = DeviceRule {
+            disable_suspend: true,
+            ..DeviceRule::new(DeviceMatch::NodeName {
+                value: "alsa_output.usb-FiiO".to_owned(),
+            })
+        };
+        let text = devices_fragment(&[rule]).expect("suspend override counts");
+        assert!(text.contains("node.name = \"alsa_output.usb-FiiO\""));
+        assert!(text.contains("session.suspend-timeout-seconds = 0"));
+        assert!(!text.contains("audio.rate"));
     }
 
     #[test]

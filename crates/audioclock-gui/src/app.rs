@@ -267,6 +267,7 @@ pub enum Message {
     DeviceFormatSelected(usize, FormatChoice),
     DeviceRateSelected(usize, RateChoice),
     DeviceAllowedRateToggled(usize, u32, bool),
+    DeviceDisableSuspendToggled(usize, bool),
 
     // Persistence and services.
     Persist,
@@ -811,6 +812,12 @@ impl cosmic::Application for App {
                     {
                         rule.forced_rate = None;
                     }
+                }
+                Task::none()
+            }
+            Message::DeviceDisableSuspendToggled(index, on) => {
+                if let Some(rule) = self.edited.devices.get_mut(index) {
+                    rule.disable_suspend = on;
                 }
                 Task::none()
             }

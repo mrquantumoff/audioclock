@@ -174,6 +174,11 @@ pub struct DeviceRule {
     /// Empty means "follow the graph".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_rates: Vec<u32>,
+    /// Never suspend this device when idle (`session.suspend-timeout-seconds
+    /// = 0`). Avoids pops and slow wakeups on some USB DACs at the cost of
+    /// keeping the device powered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_suspend: bool,
 }
 
 impl DeviceRule {
@@ -185,12 +190,16 @@ impl DeviceRule {
             forced_format: None,
             forced_rate: None,
             allowed_rates: Vec::new(),
+            disable_suspend: false,
         }
     }
 
     /// Whether this rule overrides anything, i.e. whether it appears in output.
     pub fn has_overrides(&self) -> bool {
-        self.forced_format.is_some() || self.forced_rate.is_some() || !self.allowed_rates.is_empty()
+        self.forced_format.is_some()
+            || self.forced_rate.is_some()
+            || !self.allowed_rates.is_empty()
+            || self.disable_suspend
     }
 }
 
